@@ -70,7 +70,10 @@ The supported field types in the destination struct are:
   - a slice or a pointer to a slice of one of the above types
 
 Non-supported types are simply ignored, however custom types can be registered
-to be converted.
+to be converted. A converter registered with RegisterConverter reports a value
+it cannot convert by returning an invalid reflect.Value, which gives the
+ConversionError no reason; one registered with RegisterConverterE returns an
+error instead, which the ConversionError keeps as its Err.
 
 To fill nested structs, keys must use a dotted notation as the "path" for the
 field. So for example, to fill the struct Person below:
@@ -120,6 +123,20 @@ This is needed for disambiguation: if the nested struct also had a slice
 field, we could not translate multiple values to it if we did not use an
 index for the parent struct.
 
+A map field with string keys is filled one entry per key, from keys of the
+form "<field>.<key>". So to fill a Person with arbitrary attributes, like:
+
+	type Person struct {
+		Name       string
+		Attributes map[string]string
+	}
+
+...the source map could have the keys "Name", "Attributes.eyes" and
+"Attributes.hair". The key is kept exactly as sent, and everything after the
+field name is the key. Map values are decoded like fields of the value type:
+scalars, types with a converter or a TextUnmarshaler, pointers to them, and
+slices of them.
+
 There's also the possibility to create a custom type that implements the
 TextUnmarshaler interface, and in this case there's no need to register
 a converter, like:
@@ -144,5 +161,9 @@ a converter, like:
 		<input type="email" name="Emails.1">
 		<input type="email" name="Emails.2">
 	</form>
+
+A struct type with a converter or a TextUnmarshaler, like Email, is decoded as
+a whole from its field's own key, and so is a multipart file field: a key
+below one, like "Emails.0.Name", is an unknown key.
 */
 package schema
