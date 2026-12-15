@@ -4,82 +4,28 @@ import (
 	"github.com/gofiber/utils/v2/internal/caseconv"
 )
 
-// swarMinLen is the smallest input length worth routing through the
-// word-at-a-time (SWAR) helpers; shorter inputs are cheaper byte-by-byte.
-const swarMinLen = caseconv.WordLen
-
 // ToLower converts an ASCII byte slice to lower-case without modifying the input.
+// If b has no upper-case letter it is returned itself, not a copy, so a write to
+// the result then writes to b.
 func ToLower(b []byte) []byte {
-	n := len(b)
-	if n < swarMinLen {
-		table := caseconv.ToLowerTable
-		for i := 0; i < n; i++ {
-			c := b[i]
-			low := table[c]
-			if low != c {
-				dst := make([]byte, n)
-				copy(dst, b[:i])
-				dst[i] = low
-				for i++; i < n; i++ {
-					dst[i] = table[b[i]]
-				}
-				return dst
-			}
-		}
-		return b
-	}
-
-	i := caseconv.FirstUpperIndex(b)
-	if i < 0 {
-		return b
-	}
-
-	dst := make([]byte, n)
-	// Copy the unchanged prefix up to the word containing the first
-	// uppercase byte, then convert the rest word-at-a-time.
-	from := i &^ (caseconv.WordLen - 1)
-	copy(dst, b[:from])
-	caseconv.ToLowerCopy(dst, b, from)
-	return dst
+	return caseconv.ToLowerBytes(b)
 }
 
 // ToUpper converts an ASCII byte slice to upper-case without modifying the input.
+// If b has no lower-case letter it is returned itself, not a copy, so a write to
+// the result then writes to b.
 func ToUpper(b []byte) []byte {
-	n := len(b)
-	if n < swarMinLen {
-		table := caseconv.ToUpperTable
-		for i := 0; i < n; i++ {
-			c := b[i]
-			up := table[c]
-			if up != c {
-				dst := make([]byte, n)
-				copy(dst, b[:i])
-				dst[i] = up
-				for i++; i < n; i++ {
-					dst[i] = table[b[i]]
-				}
-				return dst
-			}
-		}
-		return b
-	}
-
-	i := caseconv.FirstLowerIndex(b)
-	if i < 0 {
-		return b
-	}
-
-	dst := make([]byte, n)
-	from := i &^ (caseconv.WordLen - 1)
-	copy(dst, b[:from])
-	caseconv.ToUpperCopy(dst, b, from)
-	return dst
+	return caseconv.ToUpperBytes(b)
 }
+
+// Sub-word inputs convert in place here, not in caseconv: at these lengths the call
+// costs more than the table lookups. Delegating them measured +65%/+60% (benchstat
+// n=15, interleaved, Go 1.26, linux/amd64; the http-get cases reproduce it).
 
 // UnsafeToLower converts an ASCII byte slice to lower-case in-place.
 // The passed slice content is modified and the same slice is returned.
 func UnsafeToLower(b []byte) []byte {
-	if len(b) < swarMinLen {
+	if len(b) < caseconv.WordLen {
 		table := caseconv.ToLowerTable
 		for i := range b {
 			b[i] = table[b[i]]
@@ -93,7 +39,7 @@ func UnsafeToLower(b []byte) []byte {
 // UnsafeToUpper converts an ASCII byte slice to upper-case in-place.
 // The passed slice content is modified and the same slice is returned.
 func UnsafeToUpper(b []byte) []byte {
-	if len(b) < swarMinLen {
+	if len(b) < caseconv.WordLen {
 		table := caseconv.ToUpperTable
 		for i := range b {
 			b[i] = table[b[i]]

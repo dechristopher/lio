@@ -1,6 +1,8 @@
 package limiter
 
 import (
+	"math"
+	"reflect"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -11,7 +13,7 @@ const defaultLimiterMax = 5
 
 // Config defines the config for middleware.
 type Config struct {
-	// Store is used to store the state of the middleware
+	// Storage is used to store the state of the middleware
 	//
 	// Default: an in memory store for this process only
 	Storage fiber.Storage
@@ -20,19 +22,24 @@ type Config struct {
 	//
 	// Default: a new Fixed Window Rate Limiter
 	LimiterMiddleware Handler
-	// Next defines a function to skip this middleware when returned true.
+	// Next defines a function to skip this middleware when returned true. It runs before MaxFunc.
 	//
 	// Optional. Default: nil
 	Next func(c fiber.Ctx) bool
 
-	// A function to dynamically calculate the max requests supported by the rate limiter middleware
+	// A function to dynamically calculate the max requests supported by the rate limiter middleware.
+	// Returning 0 skips the limiter for the request; a negative value rejects every request.
 	//
 	// Default: func(c fiber.Ctx) int {
-	//   return c.Max
+	//   return cfg.Max
 	// }
 	MaxFunc func(c fiber.Ctx) int
 
-	// A function to dynamically calculate the expiration time for rate limiter entries
+	// A function to dynamically calculate the expiration time for rate limiter entries.
+	// Window accounting is whole-second, so a positive value below one second is floored to
+	// one second. A zero or negative value falls back to the configured Expiration.
+	//
+	// A key's window keeps the length given by the request that opened it.
 	//
 	// Default: A function that returns the static `Expiration` value from the config.
 	ExpirationFunc func(c fiber.Ctx) time.Duration
@@ -43,14 +50,18 @@ type Config struct {
 	// utils.Timestamp() is used on the hot path.
 	clock func() time.Time
 
-	// KeyGenerator allows you to generate custom keys, by default c.IP() is used
+	// KeyGenerator allows you to generate custom keys, by default c.IP() is used.
+	// Behind a reverse proxy, c.IP() only identifies a client when TrustProxy,
+	// TrustProxyConfig and ProxyHeader are configured, plus EnableIPValidation when
+	// the header is a chain the proxy appends to (X-Forwarded-For); otherwise it is
+	// the proxy's address or the raw, client-influenced forwarded header.
 	//
 	// Default: func(c fiber.Ctx) string {
 	//   return c.IP()
 	// }
 	KeyGenerator func(fiber.Ctx) string
 
-	// LimitReached is called when a request hits the limit
+	// LimitReached is called when a request hits the limit, with the status already set to 429
 	//
 	// Default: func(c fiber.Ctx) error {
 	//   return c.SendStatus(fiber.StatusTooManyRequests)
@@ -68,11 +79,14 @@ type Config struct {
 	Expiration time.Duration
 
 	// When set to true, requests with StatusCode >= 400 won't be counted.
+	// A handler error that is not a *fiber.Error counts as a 500 unless it set an error status.
+	// A refusal counts by the status LimitReached answers with: the default 429 does not count.
 	//
 	// Default: false
 	SkipFailedRequests bool
 
 	// When set to true, requests with StatusCode < 400 won't be counted.
+	// A handler error that is not a *fiber.Error counts as a 500 unless it set an error status.
 	//
 	// Default: false
 	SkipSuccessfulRequests bool
@@ -83,26 +97,30 @@ type Config struct {
 	DisableHeaders bool
 
 	// DisableValueRedaction turns off masking limiter keys in logs and error messages when set to true.
+	// A key longer than 192 bytes is shown as its SHA-256 digest.
 	//
 	// Default: false
 	DisableValueRedaction bool
+
+	// customLimitReached is true when LimitReached is not the built-in one, so the refusal may not answer 429.
+	customLimitReached bool
+}
+
+// defaultLimitReached is the built-in LimitReached: it answers 429.
+func defaultLimitReached(c fiber.Ctx) error {
+	return c.SendStatus(fiber.StatusTooManyRequests)
 }
 
 // ConfigDefault is the default config
 var ConfigDefault = Config{
 	Max:        defaultLimiterMax,
 	Expiration: 1 * time.Minute,
-	MaxFunc: func(_ fiber.Ctx) int {
-		return defaultLimiterMax
-	},
-	// Note: ExpirationFunc is intentionally nil here so that configDefault()
-	// can create a proper closure that references the configured Expiration value.
+	// Note: MaxFunc and ExpirationFunc are intentionally nil here so that configDefault()
+	// can create closures over the configured Max and Expiration values.
 	KeyGenerator: func(c fiber.Ctx) string {
 		return c.IP()
 	},
-	LimitReached: func(c fiber.Ctx) error {
-		return c.SendStatus(fiber.StatusTooManyRequests)
-	},
+	LimitReached:           defaultLimitReached,
 	SkipFailedRequests:     false,
 	SkipSuccessfulRequests: false,
 	DisableHeaders:         false,
@@ -127,7 +145,7 @@ func configDefault(config ...Config) Config {
 	if cfg.Max <= 0 {
 		cfg.Max = ConfigDefault.Max
 	}
-	if int(cfg.Expiration.Seconds()) <= 0 {
+	if cfg.Expiration <= 0 {
 		cfg.Expiration = ConfigDefault.Expiration
 	}
 	if cfg.KeyGenerator == nil {
@@ -136,6 +154,7 @@ func configDefault(config ...Config) Config {
 	if cfg.LimitReached == nil {
 		cfg.LimitReached = ConfigDefault.LimitReached
 	}
+	cfg.customLimitReached = reflect.ValueOf(cfg.LimitReached).Pointer() != reflect.ValueOf(defaultLimitReached).Pointer()
 	if cfg.LimiterMiddleware == nil {
 		cfg.LimiterMiddleware = ConfigDefault.LimiterMiddleware
 	}
@@ -150,6 +169,25 @@ func configDefault(config ...Config) Config {
 		}
 	}
 	return cfg
+}
+
+// windowSeconds turns a per-request expiration into the whole-second window used
+// for accounting. A zero or negative value falls back to configured, the
+// Expiration the limiter was set up with. A positive sub-second value floors
+// to 1s instead of truncating to a 0-second window (NaN rate in sliding, no
+// limiting at all in fixed).
+func windowSeconds(d, configured time.Duration) uint64 {
+	if d <= 0 {
+		d = configured
+	}
+	if d <= 0 {
+		// A Config that did not go through configDefault carries no Expiration.
+		d = ConfigDefault.Expiration
+	}
+	if sec := uint64(d.Seconds()); sec > 0 {
+		return sec
+	}
+	return 1
 }
 
 // currentSecond returns the current Unix time in whole seconds used for window
@@ -167,4 +205,40 @@ func (cfg *Config) currentSecond() uint64 {
 		return uint64(sec)
 	}
 	return uint64(utils.Timestamp())
+}
+
+// now is the clock for sub-second deadlines: the injected test clock, or time.Now.
+func (cfg *Config) now() time.Time {
+	if cfg.clock != nil {
+		return cfg.clock()
+	}
+	return time.Now()
+}
+
+func secondsToDuration(seconds uint64) (time.Duration, bool) {
+	const maxSeconds = math.MaxInt64 / int64(time.Second)
+
+	if seconds > uint64(maxSeconds) {
+		return time.Duration(math.MaxInt64), false
+	}
+
+	return time.Duration(seconds) * time.Second, true
+}
+
+func ttlDuration(resetSec, windowSec uint64) time.Duration {
+	resetDuration, ok := secondsToDuration(resetSec)
+	if !ok {
+		return time.Duration(math.MaxInt64)
+	}
+
+	windowDuration, ok := secondsToDuration(windowSec)
+	if !ok {
+		return time.Duration(math.MaxInt64)
+	}
+
+	if resetDuration > time.Duration(math.MaxInt64)-windowDuration {
+		return time.Duration(math.MaxInt64)
+	}
+
+	return resetDuration + windowDuration
 }
