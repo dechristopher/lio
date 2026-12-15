@@ -69,23 +69,24 @@ func (app *App) prefork(addr string, tlsConfig *tls.Config, cfg *ListenConfig) e
 		}
 	}
 
-	// Child process: serve function wraps TLS, starts up process, etc.
-	p.ServeFunc = func(ln net.Listener) error {
-		// wrap a tls config around the listener if provided
-		if tlsConfig != nil {
-			ln = tls.NewListener(ln, tlsConfig)
+	// Each process watches GracefulContext on its own. The master never serves: it watches from
+	// the start, and canceling the context there only runs the master's shutdown hooks. A child
+	// starts to watch in preforkServe, once it has its listener. The master's run also keeps a
+	// Shutdown called while it supervises from being left for a later run of the process.
+	if !IsChild() {
+		run := app.startRun(cfg)
+		defer run.stopAndWait()
+
+		// A Shutdown called while no Listen was running was kept for this one and has shut the app
+		// down already, so the master returns at once: it spawns no children, and runs neither the
+		// OnFork nor the OnListen hooks.
+		if run.keptShutdown {
+			return nil
 		}
-
-		// prepare the server for the start
-		app.startupProcess()
-
-		if cfg.ListenerAddrFunc != nil {
-			cfg.ListenerAddrFunc(ln.Addr())
-		}
-
-		// listen for incoming connections
-		return app.server.Serve(ln)
 	}
+
+	// Child process: serve function wraps TLS, starts up process, etc.
+	p.ServeFunc = app.preforkServe(tlsConfig, cfg)
 
 	// Master callback: child spawned → execute OnFork hooks
 	p.OnChildSpawn = func(pid int) error {
@@ -117,6 +118,34 @@ func (app *App) prefork(addr string, tlsConfig *tls.Config, cfg *ListenConfig) e
 	}
 
 	return nil
+}
+
+// preforkServe returns what a prefork child runs on the listener it has bound: it starts its
+// run, which watches GracefulContext, wraps TLS around the listener, starts up the process and
+// serves.
+func (app *App) preforkServe(tlsConfig *tls.Config, cfg *ListenConfig) func(ln net.Listener) error {
+	return func(ln net.Listener) error {
+		// Start the run only once the child has its listener, so that a bind that failed never
+		// ran the shutdown hooks, and wait out the shutdown before returning.
+		run := app.startRun(cfg)
+		defer run.stopAndWait()
+
+		// wrap a tls config around the listener if provided
+		if tlsConfig != nil {
+			ln = tls.NewListener(ln, tlsConfig)
+		}
+
+		// prepare the server for the start
+		app.startupProcess()
+		app.hookServer()
+
+		if cfg.ListenerAddrFunc != nil {
+			cfg.ListenerAddrFunc(ln.Addr())
+		}
+
+		// listen for incoming connections
+		return app.serve(run, ln)
+	}
 }
 
 // dummyCmd is for internal prefork testing

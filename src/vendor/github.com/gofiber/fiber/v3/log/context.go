@@ -1,16 +1,19 @@
 package log
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
-	"strings"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
 	"github.com/gofiber/fiber/v3/internal/contextvalue"
 	"github.com/gofiber/fiber/v3/internal/logtemplate"
+	"github.com/gofiber/utils/v2"
+	"github.com/gofiber/utils/v2/swar"
+	"github.com/valyala/bytebufferpool"
 )
 
 // TagContextValue reads a value from the bound context-like value using the tag parameter as the key.
@@ -39,7 +42,8 @@ const (
 	RequestIDFormat = "[${" + TagRequestID + "}] "
 	// KeyValueFormat renders commonly registered middleware context values as
 	// key/value fields. Sensitive values (api-key, csrf-token, session-id) are
-	// redacted by the registering middleware before reaching the log line.
+	// redacted by the registering middleware before reaching the log line. A
+	// value holding a space, a tab, '=' or '"' is quoted, see SetContextTemplate.
 	KeyValueFormat = "request-id=${" + TagRequestIDDashed + "} " +
 		"username=${" + TagUsername + "} " +
 		"api-key=${" + TagAPIKey + "} " +
@@ -70,7 +74,7 @@ type ContextConfig struct {
 
 // contextTemplate holds the precompiled format. Loads on the log hot path
 // happen lock-free; rebuilds (write side) hold contextMu.
-var contextTemplate atomic.Pointer[logtemplate.Template[any, ContextData]]
+var contextTemplate atomic.Pointer[compiledContext]
 
 var (
 	// contextMu guards rebuilds of contextFormat / contextTags. Readers of
@@ -81,8 +85,9 @@ var (
 )
 
 var (
-	// ErrContextTagInvalid is returned by RegisterContextTag and SetContextTemplate
-	// when the supplied tag name or renderer is empty.
+	// ErrContextTagInvalid is returned by RegisterContextTag when the supplied tag
+	// name is empty or the renderer is nil. SetContextTemplate does not validate
+	// ContextConfig.CustomTags and never returns it.
 	ErrContextTagInvalid = errors.New("log: context tag name and function are required")
 	// ErrContextTagReserved is returned by RegisterContextTag and SetContextTemplate
 	// when the caller attempts to override the reserved TagContextValue ("value:") tag.
@@ -92,7 +97,8 @@ var (
 // SetContextTemplate configures contextual fields rendered by WithContext for Fiber's default logger.
 // Pass an empty ContextConfig (or ContextConfig{Format: DefaultFormat}) to disable contextual fields.
 // It returns an error if config.Format cannot be parsed or if config.CustomTags attempts to
-// override the reserved TagContextValue tag.
+// override the reserved TagContextValue tag. A tag right behind a '=' is the value of a key=value
+// field: when it holds a space, a tab, '=' or '"' it is written as a Go quoted string.
 func SetContextTemplate(config ContextConfig) error {
 	if _, ok := config.CustomTags[TagContextValue]; ok {
 		return ErrContextTagReserved
@@ -108,10 +114,10 @@ func SetContextTemplate(config ContextConfig) error {
 	maps.Copy(tags, config.CustomTags)
 	tags[TagContextValue] = defaultContextValueTag
 
-	var tmpl *logtemplate.Template[any, ContextData]
+	var tmpl *compiledContext
 	if config.Format != "" {
 		var err error
-		tmpl, err = logtemplate.Build[any, ContextData](config.Format, tags)
+		tmpl, err = buildContextTemplate(config.Format, tags)
 		if err != nil {
 			return err
 		}
@@ -148,10 +154,10 @@ func RegisterContextTag(tag string, fn ContextTagFunc) error {
 	tags := maps.Clone(contextTags)
 	tags[tag] = fn
 
-	var tmpl *logtemplate.Template[any, ContextData]
+	var tmpl *compiledContext
 	if contextFormat != "" {
 		var err error
-		tmpl, err = logtemplate.Build[any, ContextData](contextFormat, tags)
+		tmpl, err = buildContextTemplate(contextFormat, tags)
 		if err != nil {
 			return err
 		}
@@ -167,6 +173,84 @@ func MustRegisterContextTag(tag string, fn ContextTagFunc) {
 	if err := RegisterContextTag(tag, fn); err != nil {
 		panic(err)
 	}
+}
+
+// compiledContext is a compiled context format. fields marks the tags right behind a '=': each writes the value of a
+// key=value field, which is quoted when it would read as more than one field.
+type compiledContext struct {
+	tmpl   *logtemplate.Template[any, ContextData]
+	fields []bool // nil when no tag is
+}
+
+func buildContextTemplate(format string, tags map[string]ContextTagFunc) (*compiledContext, error) {
+	tmpl, err := logtemplate.Build[any, ContextData](format, tags)
+	if err != nil {
+		return nil, err
+	}
+	c := &compiledContext{tmpl: tmpl}
+	fixedParts, funcChain := tmpl.Chains()
+	for i := 1; i < len(funcChain); i++ {
+		if funcChain[i] != nil && funcChain[i-1] == nil && bytes.HasSuffix(fixedParts[i-1], []byte("=")) {
+			if c.fields == nil {
+				c.fields = make([]bool, len(funcChain))
+			}
+			c.fields[i] = true
+		}
+	}
+	return c, nil
+}
+
+// Execute renders the format into buf, as logtemplate.Template.Execute does.
+func (c *compiledContext) Execute(buf *bytebufferpool.ByteBuffer, ctx any, data *ContextData) error {
+	fixedParts, funcChain := c.tmpl.Chains()
+	if c.fields == nil {
+		return logtemplate.ExecuteChains(buf, ctx, data, fixedParts, funcChain)
+	}
+	for i, fn := range funcChain {
+		if fn == nil {
+			buf.B = append(buf.B, fixedParts[i]...)
+			continue
+		}
+		start := len(buf.B)
+		if _, err := fn(buf, ctx, data, utils.UnsafeString(fixedParts[i])); err != nil {
+			return err
+		}
+		// A value with a space, a tab, '=' or '"', such as an X-Request-ID, would end its field and start another.
+		if c.fields[i] && start < len(buf.B) && endsField(buf.B[start:]) {
+			buf.B = append(buf.B[:start], strconv.Quote(string(buf.B[start:]))...)
+		}
+	}
+	return nil
+}
+
+// fieldBreaks marks the bytes that end a key=value field or start a quoted one.
+var fieldBreaks = [256]bool{' ': true, '\t': true, '=': true, '"': true}
+
+// endsField reports whether value holds a byte of fieldBreaks, eight bytes at a time.
+func endsField(value []byte) bool {
+	n := len(value)
+	if n < 8 {
+		for _, b := range value {
+			if fieldBreaks[b] {
+				return true
+			}
+		}
+		return false
+	}
+	// The last word overlaps the one before it instead of leaving a tail.
+	for i := 0; i < n-8; i += 8 {
+		if breakLanes(swar.Load8(value, i)) != 0 {
+			return true
+		}
+	}
+	return breakLanes(swar.Load8(value, n-8)) != 0
+}
+
+// breakLanes flags the lanes of w that hold a byte of fieldBreaks. ' ' and '"' differ only in bit 1, so one test
+// finds both.
+func breakLanes(w uint64) uint64 {
+	return swar.ZeroLanes((w|0x02*swar.Ones)^'"'*swar.Ones) | swar.ZeroLanes(w^'\t'*swar.Ones) |
+		swar.ZeroLanes(w^'='*swar.Ones)
 }
 
 // defaultContextTagMap pre-seeds renderers for the tag names used by Fiber's
@@ -208,60 +292,14 @@ func defaultContextValueTag(output Buffer, ctx any, _ *ContextData, extraParam s
 }
 
 // writeSanitized writes p to output with ASCII control bytes replaced by
-// spaces. Tabs are preserved. The replacement is done in-place on a single
-// pass so the hot path stays alloc-free for inputs that are already clean
-// (the common case): clean inputs forward directly to output.Write.
+// spaces. Tabs are preserved. See logtemplate.WriteSanitized.
 func writeSanitized(output Buffer, p []byte) (int, error) {
-	if !needsControlSanitize(p) {
-		return output.Write(p)
-	}
-	scrubbed := make([]byte, len(p))
-	for i, b := range p {
-		if isControlByte(b) {
-			scrubbed[i] = ' '
-		} else {
-			scrubbed[i] = b
-		}
-	}
-	return output.Write(scrubbed)
+	return logtemplate.WriteSanitized(output, p)
 }
 
+// writeSanitizedString is writeSanitized for strings.
 func writeSanitizedString(output Buffer, s string) (int, error) {
-	if !needsControlSanitizeString(s) {
-		return output.WriteString(s)
-	}
-	scrubbed := make([]byte, len(s))
-	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if isControlByte(b) {
-			scrubbed[i] = ' '
-		} else {
-			scrubbed[i] = b
-		}
-	}
-	return output.Write(scrubbed)
-}
-
-func needsControlSanitize(p []byte) bool {
-	return slices.ContainsFunc(p, isControlByte)
-}
-
-func needsControlSanitizeString(s string) bool {
-	return strings.IndexFunc(s, func(r rune) bool {
-		return r < 0x80 && isControlByte(byte(r)) //nolint:gosec // G115: integer overflow conversion rune -> byte
-	}) >= 0
-}
-
-// isControlByte reports whether b is an ASCII control byte that must not pass
-// through to a log line. Tab is preserved because operators frequently use it
-// for delimiting structured fields. CR, LF, NUL, and the other C0/DEL bytes
-// are replaced — they are the bytes attackers use to forge log lines or
-// corrupt terminal output via ANSI escape sequences.
-func isControlByte(b byte) bool {
-	if b == '\t' {
-		return false
-	}
-	return b < 0x20 || b == 0x7f
+	return logtemplate.WriteSanitizedString(output, s)
 }
 
 func emptyContextTag(_ Buffer, _ any, _ *ContextData, _ string) (int, error) {

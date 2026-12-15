@@ -21,6 +21,8 @@ func init() {
 type State struct {
 	dependencies  sync.Map
 	servicePrefix string
+	services      []Service
+	servicesMu    sync.Mutex
 }
 
 // NewState creates a new instance of State.
@@ -246,55 +248,102 @@ func (s *State) serviceKey(key string) string {
 // setService sets a service in the State.
 func (s *State) setService(srv Service) {
 	// Always prepend the service key with the servicesStateKey to avoid collisions
-	s.Set(s.serviceKey(srv.String()), srv)
+	name := srv.String()
+	s.Set(s.serviceKey(name), srv)
+
+	s.servicesMu.Lock()
+	// The order is keyed by name like the map above, so registering a service
+	// again replaces it in place rather than adding a second entry that
+	// shutdown would terminate twice.
+	for i, started := range s.services {
+		if started.String() == name {
+			s.services[i] = srv
+			s.servicesMu.Unlock()
+			return
+		}
+	}
+	s.services = append(s.services, srv)
+	s.servicesMu.Unlock()
 }
 
 // Delete removes a key-value pair from the State.
 func (s *State) deleteService(srv Service) {
 	s.Delete(s.serviceKey(srv.String()))
-}
 
-// serviceKeys returns a slice containing all keys present for services in the application's State.
-func (s *State) serviceKeys() []string {
-	// Pre-allocate with estimated capacity to reduce allocations
-	keys := make([]string, 0, 8)
-	s.dependencies.Range(func(key, _ any) bool {
-		keyStr, ok := key.(string)
-		if !ok {
-			return true
+	// Match by name, not by interface equality: a Service whose dynamic type is
+	// uncomparable (one holding a slice or map, stored by value) panics on ==.
+	// Names are unique, which startServices validates before starting anything.
+	name := srv.String()
+
+	s.servicesMu.Lock()
+	for i, started := range s.services {
+		if started.String() == name {
+			s.services = append(s.services[:i], s.services[i+1:]...)
+			break
 		}
-
-		if !strings.HasPrefix(keyStr, s.servicePrefix) {
-			return true // Continue iterating if key doesn't have service prefix
-		}
-
-		keys = append(keys, keyStr)
-		return true
-	})
-
-	return keys
-}
-
-// Services returns a map containing all services present in the State.
-// The key is the hash of the service String() value and the value is the service itself.
-func (s *State) Services() map[string]Service {
-	keys := s.serviceKeys()
-	services := make(map[string]Service, len(keys))
-
-	for _, key := range keys {
-		services[key] = MustGetState[Service](s, key)
 	}
+	s.servicesMu.Unlock()
+}
+
+// takeStartedServices removes the started services and returns them in start
+// order. Shutdown drains rather than copies: two callers handed the same copy
+// each terminate every service, and a service is only removed once it has
+// already been terminated, too late to stop the second call.
+func (s *State) takeStartedServices() []Service {
+	s.servicesMu.Lock()
+	defer s.servicesMu.Unlock()
+
+	services := s.services
+	s.services = nil
 
 	return services
 }
 
-// ServicesLen returns the number of keys for services in the State.
+// restoreStartedServices puts services that would not terminate back at the
+// front, in start order, so a later shutdown retries them.
+func (s *State) restoreStartedServices(services []Service) {
+	if len(services) == 0 {
+		return
+	}
+
+	s.servicesMu.Lock()
+	defer s.servicesMu.Unlock()
+
+	s.services = append(services, s.services...)
+}
+
+// rangeServices iterates over all valid Service entries stored in the State.
+func (s *State) rangeServices(fn func(key string, srv Service) bool) {
+	s.dependencies.Range(func(key, value any) bool {
+		keyStr, ok := key.(string)
+		if !ok || !strings.HasPrefix(keyStr, s.servicePrefix) {
+			return true
+		}
+		if srv, isService := value.(Service); isService {
+			return fn(keyStr, srv)
+		}
+		return true
+	})
+}
+
+// Services returns a map containing all services present in the State.
+// The key is the State service prefix followed by the hex-encoded String() value,
+// and the value is the service itself.
+func (s *State) Services() map[string]Service {
+	services := make(map[string]Service)
+	s.rangeServices(func(key string, srv Service) bool {
+		services[key] = srv
+		return true
+	})
+
+	return services
+}
+
+// ServicesLen returns the number of services present in the State.
 func (s *State) ServicesLen() int {
 	length := 0
-	s.dependencies.Range(func(key, _ any) bool {
-		if str, ok := key.(string); ok && strings.HasPrefix(str, s.servicePrefix) {
-			length++
-		}
+	s.rangeServices(func(_ string, _ Service) bool {
+		length++
 		return true
 	})
 

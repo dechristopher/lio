@@ -61,9 +61,7 @@ func New(config ...Config) fiber.Handler {
 
 	// Set variables
 	var (
-		once       sync.Once
-		errHandler fiber.ErrorHandler
-
+		once     sync.Once
 		dataPool = sync.Pool{New: func() any { return new(Data) }}
 	)
 
@@ -74,6 +72,10 @@ func New(config ...Config) fiber.Handler {
 
 	// Before handling func
 	cfg.BeforeHandlerFunc(&cfg)
+
+	logsTag := func(tag string) bool { return strings.Contains(cfg.Format, "${"+tag+"}") }
+	logsMethod, logsPath, logsURL := logsTag(TagMethod), logsTag(TagPath), logsTag(TagURL)
+	logsProtocol, logsHost := logsTag(TagProtocol), logsTag(TagHost)
 
 	// Logger data
 	// instead of analyzing the template inside(handler) each time, this is done once before
@@ -94,7 +96,7 @@ func New(config ...Config) fiber.Handler {
 			return c.Next()
 		}
 
-		// Set error handler once
+		// Set error padding once
 		once.Do(func() {
 			// get longest possible path
 			stack := c.App().Stack()
@@ -106,8 +108,6 @@ func New(config ...Config) fiber.Handler {
 					}
 				}
 			}
-			// override error handler
-			errHandler = c.App().ErrorHandler
 		})
 
 		// Logger data
@@ -120,13 +120,36 @@ func New(config ...Config) fiber.Handler {
 		} else {
 			data.Timestamp = ""
 		}
-		// These compiled chains are shared across requests. The default logger and
-		// custom LoggerFunc implementations must only read them, for example via
-		// logtemplate.ExecuteChains.
+		// These compiled chains are shared across requests, so a custom
+		// LoggerFunc must only read them — never append to or reorder them.
+		// Walk Data.TemplateChain and Data.LogFuncChain in step; the helper the
+		// default logger uses for this lives in internal/ and is not importable
+		// from outside the module.
 		data.TemplateChain = templateChain
 		data.LogFuncChain = logFuncChain
 		// put data back in the pool
 		defer dataPool.Put(data)
+
+		// Copied while nothing else uses the request: the handler of one that times out may still rewrite it.
+		if logsMethod {
+			data.req.method = c.Method()
+		}
+		if logsPath {
+			data.req.path = append(data.req.path[:0], c.Path()...)
+		}
+		if logsURL || logsProtocol || logsHost {
+			req := &c.RequestCtx().Request
+			if logsURL {
+				data.req.url = append(data.req.url[:0], req.Header.RequestURI()...)
+			}
+			if logsProtocol {
+				data.req.protocol = append(data.req.protocol[:0], req.Header.Protocol()...)
+			}
+			if logsHost {
+				// The host c.Hostname parses once proxy headers are out: a timed-out line logs no other.
+				data.req.host = append(data.req.host[:0], req.URI().Host()...)
+			}
+		}
 
 		// Set latency start time
 		if cfg.isLatencyEnabled {
@@ -137,10 +160,14 @@ func New(config ...Config) fiber.Handler {
 		chainErr := c.Next()
 
 		data.ChainErr = chainErr
-		// Manually call error handler
+		data.timeoutResp = timeoutResponse(c)
+		// The error handler of the app serving this request: one logger may be registered in several apps.
 		if chainErr != nil {
-			if err := errHandler(c, chainErr); err != nil {
-				_ = c.SendStatus(fiber.StatusInternalServerError) //nolint:errcheck // TODO: Explain why we ignore the error here
+			if err := c.App().ErrorHandler(c, chainErr); err != nil {
+				// The error handler failed, so fall back to a bare 500. SendStatus only
+				// sets the status and body on the response and does no I/O; if it fails,
+				// there is no further fallback left.
+				_ = c.SendStatus(fiber.StatusInternalServerError) //nolint:errcheck // no further fallback if this fails
 			}
 		}
 
@@ -150,7 +177,12 @@ func New(config ...Config) fiber.Handler {
 		}
 
 		// Logger instance & update some logger data fields
-		return cfg.LoggerFunc(c, data, &cfg)
+		err := cfg.LoggerFunc(c, data, &cfg)
+		if err == nil && data.timeoutResp != nil {
+			// The error handler answered nothing, and the error keeps the middleware before us off the handler's response.
+			return chainErr
+		}
+		return err
 	}
 }
 
