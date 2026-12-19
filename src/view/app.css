@@ -5764,6 +5764,248 @@
 		}
 	}
 
+	/* --- engineering page (/eng) -------------------------------------------
+	   The home page's layout and cards, with a few page-specific blocks. Text
+	   here is selectable, unlike most of the game-oriented site: people copy
+	   versions and figures off this page. */
+	.eng-kicker {
+		font-size: 0.7rem;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.12em;
+		color: var(--accent);
+	}
+	.eng-title {
+		margin-top: 0.15rem;
+		font-family: var(--font-display);
+		font-size: 1.75rem;
+		line-height: 1.15;
+		font-weight: 700;
+		color: var(--text);
+	}
+	.eng-chips {
+		margin-top: 0.9rem;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+	}
+	.eng-chips > li {
+		padding: 0.2rem 0.6rem;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		background: var(--surface-2);
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		color: var(--text-muted);
+	}
+	.eng-chips a { color: inherit; text-decoration: none; transition: color 150ms var(--ease-snappy); }
+	.eng-chips a:hover { color: var(--accent); }
+
+	/* the headline strip: the home page's counter tiles, five across from a
+	   tablet up, and two across on a phone with the last one spanning both */
+	.eng-tiles {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 0.625rem;
+	}
+	.eng-tiles > :last-child { grid-column: 1 / -1; }
+	@media (min-width: 40rem) {
+		.eng-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+		.eng-tiles > :last-child { grid-column: auto; }
+	}
+	.eng-tile {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.2rem;
+		padding: 0.75rem 0.5rem;
+		cursor: default;
+	}
+	.eng-tile-value {
+		font-family: var(--font-display);
+		font-size: 1.5rem;
+		line-height: 1;
+		font-weight: 700;
+		white-space: nowrap;
+		color: var(--accent);
+	}
+	.eng-tile-label {
+		text-align: center;
+		font-size: 11px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		color: var(--text-subtle);
+	}
+
+	/* the stack: one layer per row, name beside description */
+	.eng-stack { margin-top: 0.75rem; }
+	.eng-stack > div {
+		display: grid;
+		grid-template-columns: 5.5rem minmax(0, 1fr);
+		gap: 0.25rem 0.85rem;
+		padding: 0.6rem 0;
+		border-top: 1px solid var(--border);
+	}
+	.eng-stack > div:first-child { border-top: none; }
+	.eng-stack dt { font-size: 0.8rem; font-weight: 700; line-height: 1.55; color: var(--text); }
+	.eng-stack dd { font-size: 0.85rem; line-height: 1.55; color: var(--text-muted); }
+	@media (max-width: 26rem) {
+		.eng-stack > div { grid-template-columns: minmax(0, 1fr); }
+	}
+	.eng-stack a,
+	.eng-steps a {
+		color: var(--accent);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+
+	/* numbered steps, the number in a ring beside each */
+	.eng-steps {
+		margin-top: 0.85rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.7rem;
+		counter-reset: eng-step;
+	}
+	.eng-steps > li {
+		position: relative;
+		padding-left: 2.1rem;
+		font-size: 0.85rem;
+		line-height: 1.55;
+		color: var(--text-muted);
+		counter-increment: eng-step;
+	}
+	.eng-steps > li::before {
+		content: counter(eng-step);
+		position: absolute;
+		left: 0;
+		top: 0.05rem;
+		display: grid;
+		place-items: center;
+		width: 1.45rem;
+		height: 1.45rem;
+		border: 2px solid var(--border-strong);
+		border-radius: 50%;
+		font-size: 0.7rem;
+		font-weight: 700;
+		color: var(--text);
+	}
+	.eng-steps code,
+	.eng-module-version {
+		padding: 0.05rem 0.35rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-2);
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		color: var(--text);
+	}
+
+	/* the bot ladder's handicaps */
+	.eng-table-wrap { margin-top: 0.75rem; overflow-x: auto; }
+	.eng-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+	.eng-table th,
+	.eng-table td {
+		padding: 0.45rem 0.5rem;
+		border-bottom: 1px solid var(--border);
+		text-align: left;
+		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
+	}
+	.eng-table thead th { font-size: 0.7rem; font-weight: 600; color: var(--text-subtle); }
+	.eng-table tbody th { font-weight: 600; color: var(--text); }
+	.eng-table td { color: var(--text-muted); }
+	.eng-table tbody tr:last-child > * { border-bottom: none; }
+	/* five columns in a phone-width card: tighter cells, so the table fits
+	   without a sideways scroll (the wrapper still scrolls if it must) */
+	@media (max-width: 26rem) {
+		.eng-table th,
+		.eng-table td { padding-inline: 0.3rem; }
+	}
+	.eng-note { margin-top: 0.65rem; font-size: 0.72rem; line-height: 1.45; color: var(--text-subtle); }
+
+	/* labelled figures: label (and its quiet hint) left, value right */
+	.eng-facts { margin: 0.75rem 0 0; }
+	.eng-facts > div {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.75rem;
+		padding: 0.45rem 0;
+		border-top: 1px solid var(--border);
+	}
+	.eng-facts > div:first-child { border-top: none; }
+	.eng-facts dt { min-width: 0; font-size: 0.8rem; color: var(--text-muted); }
+	.eng-fact-hint { display: block; font-size: 0.68rem; color: var(--text-subtle); }
+	.eng-facts dd {
+		margin: 0;
+		flex: none;
+		font-size: 0.88rem;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+		color: var(--text);
+	}
+
+	/* each backing service: what it is for, then its state and a ping */
+	.eng-services { margin-top: 0.85rem; display: flex; flex-direction: column; gap: 0.7rem; }
+	.eng-services > li {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 0.75rem;
+	}
+	.eng-service-name { min-width: 0; font-size: 0.85rem; font-weight: 600; color: var(--text); }
+	.eng-service-role { display: block; font-size: 0.7rem; font-weight: 400; color: var(--text-subtle); }
+	.eng-service-state { display: flex; flex: none; flex-direction: column; align-items: flex-end; gap: 0.2rem; }
+	.eng-service-detail { font-size: 0.68rem; font-variant-numeric: tabular-nums; color: var(--text-subtle); }
+	/* the state in words, tinted, never colour alone */
+	.eng-state {
+		padding: 0.1rem 0.5rem;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		font-size: 0.68rem;
+		font-weight: 700;
+		white-space: nowrap;
+		color: var(--text-subtle);
+	}
+	.eng-state.ok {
+		border-color: color-mix(in srgb, var(--win) 45%, transparent);
+		background: color-mix(in srgb, var(--win) 10%, transparent);
+		color: var(--win);
+	}
+	.eng-state.bad {
+		border-color: color-mix(in srgb, var(--loss) 45%, transparent);
+		background: color-mix(in srgb, var(--loss) 10%, transparent);
+		color: var(--loss);
+	}
+
+	/* the dependencies, at the versions this binary was built with */
+	.eng-modules { margin-top: 0.85rem; display: flex; flex-direction: column; gap: 0.6rem; }
+	.eng-modules > li {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.75rem;
+	}
+	.eng-module-name { min-width: 0; }
+	.eng-module-name a {
+		font-size: 0.85rem;
+		font-weight: 600;
+		color: var(--text);
+		text-decoration: none;
+		transition: color 150ms var(--ease-snappy);
+	}
+	.eng-module-name a:hover { color: var(--accent); }
+	.eng-module-role { display: block; font-size: 0.7rem; color: var(--text-subtle); }
+	.eng-module-version { flex: none; color: var(--text-muted); }
+
+	.eng-chips, .eng-tiles, .eng-stack, .eng-steps, .eng-table,
+	.eng-facts, .eng-services, .eng-modules, .eng-note {
+		user-select: text;
+		-webkit-user-select: text;
+	}
+
 	/* --- staff overview ----------------------------------------------------- */
 
 	/* Two groups, one per role, on the public /staff page and in the /system

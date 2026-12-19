@@ -560,3 +560,18 @@
             if (raceOff) raceOff.checked = true;
         }));
 })();
+
+// ---- visibility-gated polls ----
+//
+// An htmx poll on an element marked [data-poll-visible] skips its request
+// while the tab is hidden; the next tick after the tab comes back fetches as
+// normal. A filter in hx-trigger cannot do this: htmx compiles trigger filters
+// with the Function constructor, and the site's CSP has no 'unsafe-eval'. This
+// is the listener form of the gate lio-mod.js applies to the /system panel,
+// made generic for any page. Only attaches a listener, so it keeps invariant 1.
+document.addEventListener("htmx:beforeRequest", function (e) {
+  const elt = e.detail && e.detail.elt;
+  if (document.hidden && elt && elt.closest && elt.closest("[data-poll-visible]")) {
+    e.preventDefault();
+  }
+});

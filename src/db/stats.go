@@ -185,3 +185,51 @@ func catalogStats(ctx context.Context, s *Stats) error {
 	}
 	return rows.Err()
 }
+
+// TableRowEstimates reads the planner's row estimates for the named tables
+// (pg_class.reltuples), keyed by table name.
+//
+// An estimate, not a count, on purpose: exact counts of the move and position
+// index are full scans, and the public engineering page that reads this is
+// polled. reltuples is what the last VACUUM or ANALYZE measured, which is close
+// enough to say "about 4.1M". It is read from the catalog rather than from
+// pg_stat_user_tables.n_live_tup: the statistics collector discards its counts
+// after an unclean shutdown, so n_live_tup can read 0 for a full table, while
+// reltuples survives a restart. A table that was never analyzed (reltuples is
+// -1) or a name that is not a table is absent from the map. Like GetStats it
+// never returns an error: an unconfigured or unreachable database yields nil,
+// which the page renders as a dash.
+func TableRowEstimates(names ...string) map[string]int64 {
+	if Pool == nil || len(names) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+
+	rows, err := Pool.Query(ctx, `
+		SELECT c.relname, c.reltuples::bigint
+		  FROM pg_class c
+		  JOIN pg_namespace n ON n.oid = c.relnamespace
+		 WHERE c.relkind = 'r'
+		   AND n.nspname = current_schema()
+		   AND c.relname = ANY($1)
+		   AND c.reltuples >= 0`, names)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	out := make(map[string]int64, len(names))
+	for rows.Next() {
+		var name string
+		var n int64
+		if err := rows.Scan(&name, &n); err != nil {
+			return nil
+		}
+		out[name] = n
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+	return out
+}

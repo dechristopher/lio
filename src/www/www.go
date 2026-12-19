@@ -234,6 +234,11 @@ func wireHandlers(r *fiber.App, staticFs fs.FS) {
 	// — moderation here is not anonymous — and reachable from the footer.
 	r.Get("/staff", handlers.StaffHandler)
 
+	// the public engineering page and its 10s live poll. Before the room
+	// wildcards, or "/eng/live" would be read as room "eng", game "live".
+	r.Get("/eng", handlers.EngHandler)
+	r.Get("/eng/live", handlers.EngLiveHandler)
+
 	// public player pages. Registered before the room wildcards for the same
 	// reason /game/:uuid is: "/@/drewtest" would otherwise match /:id/:num and
 	// be read as room "@" game "drewtest". "@" cannot occur in a generated room

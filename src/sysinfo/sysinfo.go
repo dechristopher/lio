@@ -15,6 +15,7 @@ package sysinfo
 import (
 	"runtime"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/dechristopher/lio/channel"
@@ -157,4 +158,34 @@ func socketCounts() (sockets, channels int) {
 		return true
 	})
 	return sockets, channels
+}
+
+var (
+	modulesOnce sync.Once
+	modules     map[string]string
+)
+
+// ModuleVersions reports the version each dependency module was built at,
+// keyed by module path, read from the binary's own build information. A
+// replaced module reports its replacement's version.
+//
+// It reads the running binary rather than go.mod, so a page that lists them
+// can never disagree with what is actually serving it. Read once: build
+// information cannot change while the process runs.
+func ModuleVersions() map[string]string {
+	modulesOnce.Do(func() {
+		modules = map[string]string{}
+		info, ok := debug.ReadBuildInfo()
+		if !ok {
+			return
+		}
+		for _, m := range info.Deps {
+			v := m.Version
+			if m.Replace != nil && m.Replace.Version != "" {
+				v = m.Replace.Version
+			}
+			modules[m.Path] = v
+		}
+	})
+	return modules
 }

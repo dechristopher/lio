@@ -1,0 +1,270 @@
+package view
+
+// Eng renders the public engineering page: how the site is built, and what this
+// process is doing right now. The layout is the home page's: a full-width
+// card, a strip of headline figures, then a wide column of explanation beside
+// a narrow column of live numbers. On a phone both columns dissolve into one.
+//
+// The live parts refresh themselves. A hidden poller fetches /eng/live every
+// 10 seconds with hx-swap="none"; that response is nothing but out-of-band
+// swaps of the same elements (EngLiveFragment), so one request updates every
+// live card at once. lio-nav.js skips the poll while the tab is hidden.
+templ Eng(meta Meta, m EngModel) {
+	@base(meta) {
+		<body>
+			<div class="page">
+				@header("w-[92vw] max-w-[34rem] md:max-w-3xl lg:max-w-5xl")
+				<main class="mt-2 pb-8 grid w-[92vw] max-w-[34rem] grid-cols-[minmax(0,1fr)] gap-4 text-left md:max-w-3xl md:grid-cols-12 md:items-start lg:max-w-5xl">
+					@engHero(m)
+					@engTiles(m.Live, false)
+					<div class="contents md:flex md:flex-col md:gap-4 md:col-span-7">
+						@engStack()
+						@engMove()
+						@engEngine(m)
+					</div>
+					<div class="contents md:flex md:flex-col md:gap-4 md:col-span-5">
+						@engRuntime(m.Live, false)
+						@engData(m.Live, false)
+						@engServices(m.Live, false)
+						@engModules(m)
+					</div>
+				</main>
+				<div hidden hx-get="/eng/live" hx-trigger="every 10s" hx-swap="none" data-poll-visible></div>
+				@footer(meta, "max-w-[34rem] md:max-w-3xl lg:max-w-5xl")
+			</div>
+		</body>
+		@scriptsBase(meta)
+	}
+}
+
+// EngLiveFragment is the /eng/live response: every live element of the page,
+// each marked as an out-of-band swap of its namesake.
+templ EngLiveFragment(l EngLive) {
+	@engTiles(l, true)
+	@engRuntime(l, true)
+	@engData(l, true)
+	@engServices(l, true)
+}
+
+templ engHero(m EngModel) {
+	<section class="card md:col-span-12">
+		<p class="eng-kicker">Engineering</p>
+		<h1 class="eng-title">Under the hood</h1>
+		<p class="prose mt-2 max-w-[46rem]">
+			How <span class="text-accent">octad</span>.gg is built, and what this server is doing right now.
+			The live numbers refresh every 10 seconds. Fair warning: this page is for nerds. Welcome, you are among friends.
+		</p>
+		<ul class="eng-chips" aria-label="Build">
+			<li><a href="https://github.com/dechristopher/lio" title="Source on GitHub">{ m.Version }</a></li>
+			<li>{ m.GoVersion }</li>
+			<li>{ m.Platform }</li>
+		</ul>
+	</section>
+}
+
+// engTiles is the headline strip, the same tile the home page's site counters
+// use. Five tiles: two per row on a phone, with the last one across both.
+templ engTiles(l EngLive, oob bool) {
+	<div id="engTiles" class="eng-tiles md:col-span-12" { engOOB(oob)... }>
+		for _, t := range l.Tiles {
+			<div class="card eng-tile" title={ t.Hint }>
+				<span class="eng-tile-value">{ t.Value }</span>
+				<span class="eng-tile-label">{ t.Label }</span>
+			</div>
+		}
+	</div>
+}
+
+// engStack is the architecture, one layer per line. Every claim here is about
+// code in this repository; keep it that way when the code changes.
+templ engStack() {
+	<section class="card">
+		<h2 class="stat-title">How it's built</h2>
+		<dl class="eng-stack">
+			<div>
+				<dt>Server</dt>
+				<dd>One Go process. <a href="https://gofiber.io">Fiber</a>, on fasthttp, serves every page and every WebSocket.</dd>
+			</div>
+			<div>
+				<dt>Pages</dt>
+				<dd>Rendered on the server from typed <a href="https://templ.guide">templ</a> components, with htmx for small swaps. There is no client-side framework.</dd>
+			</div>
+			<div>
+				<dt>Styles</dt>
+				<dd>Tailwind CSS v4, built by its standalone CLI. There is no Node in the build.</dd>
+			</div>
+			<div>
+				<dt>Scripts</dt>
+				<dd>Plain browser scripts, minified by esbuild and not bundled. Every asset URL carries a hash of its contents, so a file stays cached for a year and changes URL only when it changes.</dd>
+			</div>
+			<div>
+				<dt>Board</dt>
+				<dd><a href="https://github.com/dechristopher/octadground">octadground</a>, built for this site and based on Chessground.</dd>
+			</div>
+			<div>
+				<dt>Rules</dt>
+				<dd>The <a href="https://github.com/dechristopher/octad">octad library</a>: move generation, legality, check and mate, and <a href="https://github.com/dechristopher/octad/blob/master/doc/OFEN.md">OFEN</a>, the 4×4 cousin of FEN.</dd>
+			</div>
+			<div>
+				<dt>Realtime</dt>
+				<dd>Each page holds one WebSocket. Inside the process, an event bus and one channel per room send each move to both players and every spectator.</dd>
+			</div>
+			<div>
+				<dt>Rooms</dt>
+				<dd>Each match is a state machine with a clock on the server. That clock is the one that counts, and it corrects for the server's own processing lag.</dd>
+			</div>
+			<div>
+				<dt>Deploys</dt>
+				<dd>Live rooms are saved to Redis. Sockets close with code 1012 (service restart), every page reconnects to the new process, and the new process restores the rooms. A game in progress keeps going.</dd>
+			</div>
+			<div>
+				<dt>Archive</dt>
+				<dd>PostgreSQL keeps every finished game, one row per ply, and an index of positions. sqlc generates the queries and goose runs the migrations at boot. The PGN of each game also goes to object storage.</dd>
+			</div>
+			<div>
+				<dt>Ratings</dt>
+				<dd>Glicko-2, one rating per time control.</dd>
+			</div>
+			<div>
+				<dt>Build</dt>
+				<dd>One multi-stage Docker image. It fetches every frontend asset at a pinned version and builds it in the image. Renovate keeps the pins current.</dd>
+			</div>
+		</dl>
+	</section>
+}
+
+// engMove follows one move through the system, which is the quickest way to
+// see how the layers above fit together.
+templ engMove() {
+	<section class="card">
+		<h2 class="stat-title">Life of a move</h2>
+		<ol class="eng-steps">
+			<li>You drop a piece. The board reports the move as its two squares (<code>c1c2</code>), and the page sends it on its WebSocket.</li>
+			<li>The room checks the move with the octad library. An illegal move stops here.</li>
+			<li>The clock flips on the server and charges the time it measured, less its own processing lag.</li>
+			<li>Both players and every spectator get the new position in the same broadcast.</li>
+			<li>Against the computer, the engine gets the position and the game's history, with a time budget taken from the bot's own clock.</li>
+			<li>When the game ends, one transaction writes the game and its plies to PostgreSQL. The PGN goes to object storage, and a rated game updates both ratings.</li>
+		</ol>
+	</section>
+}
+
+// engEngine is the search, and the bot ladder's handicaps read live from the
+// engine's persona table.
+templ engEngine(m EngModel) {
+	<section class="card">
+		<h2 class="stat-title">The engine</h2>
+		<p class="prose mt-2">
+			Parallel alpha-beta minimax: each move at the root searches in its own goroutine. Iterative deepening keeps
+			the best move of the last full depth when the time budget runs out, so a bot short of time moves faster
+			instead of losing on time. The search also sees repetitions coming, so a winning bot does not shuffle into
+			a draw.
+		</p>
+		<p class="prose mt-2">The five bots are the same engine with handicaps.</p>
+		<div class="eng-table-wrap">
+			<table class="eng-table">
+				<thead>
+					<tr>
+						<th scope="col">Bot</th>
+						<th scope="col">Depth</th>
+						<th scope="col">Picks</th>
+						<th scope="col">Blunders</th>
+						<th scope="col">Setup</th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, p := range m.Personas {
+						<tr>
+							<th scope="row"><span class="piece-glyph" aria-hidden="true">{ p.Glyph }</span> { p.Name }</th>
+							<td>{ p.Depth }</td>
+							<td>{ p.Variety }</td>
+							<td>{ p.Blunder }</td>
+							<td>{ p.Setup }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+		<p class="eng-note">
+			Depth is how many plies ahead a bot may look. Picks is how many of the best moves it chooses
+			among. A blunder is a random legal move instead. Setup is the secret pre-game arrangement: random, or
+			chosen by the engine.
+		</p>
+	</section>
+}
+
+// engRuntime is the Go runtime of the process that answered.
+templ engRuntime(l EngLive, oob bool) {
+	<section id="engRuntime" class="card" { engOOB(oob)... }>
+		@cardHead("This process", "Sampled "+l.SampledClock)
+		@engFacts(l.Runtime)
+	</section>
+}
+
+// engData is the size of the archive.
+templ engData(l EngLive, oob bool) {
+	<section id="engData" class="card" { engOOB(oob)... }>
+		@cardHead("The archive", "")
+		@engFacts(l.Data)
+		<p class="eng-note">Row counts with ≈ are the database's own estimates. Exact counts of these tables are full scans, and this page refreshes.</p>
+	</section>
+}
+
+templ engFacts(fs []EngFact) {
+	<dl class="eng-facts">
+		for _, f := range fs {
+			<div>
+				<dt>
+					{ f.Label }
+					if f.Hint != "" {
+						<span class="eng-fact-hint">{ f.Hint }</span>
+					}
+				</dt>
+				<dd>{ f.Value }</dd>
+			</div>
+		}
+	</dl>
+}
+
+// engServices is each backing service, as a state and a ping. Never an address
+// or an error message: those are for the admin console, not a public page.
+templ engServices(l EngLive, oob bool) {
+	<section id="engServices" class="card" { engOOB(oob)... }>
+		@cardHead("Services", "")
+		<ul class="eng-services">
+			for _, s := range l.Services {
+				<li>
+					<span class="eng-service-name">
+						{ s.Name }
+						<span class="eng-service-role">{ s.Role }</span>
+					</span>
+					<span class="eng-service-state">
+						<span class={ "eng-state", s.Class }>{ s.State }</span>
+						if s.Detail != "" {
+							<span class="eng-service-detail">{ s.Detail }</span>
+						}
+					</span>
+				</li>
+			}
+		</ul>
+	</section>
+}
+
+// engModules lists the main dependencies at the versions this binary was built
+// with, read from its own build information.
+templ engModules(m EngModel) {
+	<section class="card">
+		@cardHead("Built with", "")
+		<ul class="eng-modules">
+			for _, mod := range m.Modules {
+				<li>
+					<span class="eng-module-name">
+						<a href={ templ.SafeURL(mod.URL) }>{ mod.Name }</a>
+						<span class="eng-module-role">{ mod.Role }</span>
+					</span>
+					<code class="eng-module-version">{ mod.Version }</code>
+				</li>
+			}
+		</ul>
+	</section>
+}
