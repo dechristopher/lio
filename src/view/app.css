@@ -3658,6 +3658,11 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.35rem;
+		/* one line of the row's 10px type, whatever is showing: while
+		   reconnecting only the 7.2px-tall infinity is in the flow, and the
+		   indicator is the row's only item, so without this the header would
+		   shrink and the page would move up */
+		min-height: 1em;
 		color: var(--text-muted);
 		line-height: 1;
 		white-space: nowrap;
@@ -3671,8 +3676,45 @@
 	.conn-label { overflow: hidden; text-overflow: ellipsis; }
 	.conn-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--text-subtle); flex: none; }
 	.conn-online .conn-dot { background: var(--win); }
-	.conn-reconnecting .conn-dot { background: var(--warn); animation: connPulse 1s ease-in-out infinite; }
 	.conn-offline .conn-dot { background: var(--loss); }
+
+	/* Reconnecting: the dot gives way to a wide, bowtie-shaped infinity sign in
+	   the same amber as the label. A faint track draws the whole loop and a
+	   bright segment runs around it. pathLength="100" on the segment's path
+	   makes the dash lengths percentages of the loop. Stroke widths are in
+	   viewBox units (0.72px each at this size). 7.2px tall keeps it inside the
+	   10px row, so swapping it for the dot never moves the header. */
+	.conn-infinity { display: none; flex: none; width: 20px; height: 7.2px; overflow: visible; }
+	.conn-reconnecting .conn-dot { display: none; }
+	.conn-reconnecting .conn-infinity { display: block; }
+	.conn-infinity path {
+		fill: none;
+		stroke: var(--warn);
+		stroke-width: 2;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	.conn-infinity-track { opacity: 0.28; }
+	/* The infinity says it alone, so the "reconnecting…" label leaves the
+	   screen but not the page: the indicator is an aria-live status region,
+	   and this text is what a screen reader announces. "updating…" (a deploy)
+	   stays visible; it is the only sign the drop is not the network. */
+	.conn-reconnecting:not(.conn-updating) .conn-label {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+	.conn-infinity-trace {
+		stroke-dasharray: 30 70;
+		animation: connInfinity 1.4s linear infinite;
+	}
+	/* with motion reduced, the whole loop simply shows solid */
+	@media (prefers-reduced-motion: reduce) {
+		.conn-infinity-trace { stroke-dasharray: none; }
+	}
 	.conn-reconnecting .conn-label { color: var(--warn); }
 	.conn-offline .conn-label { color: var(--loss); }
 
@@ -7130,7 +7172,8 @@
 /* a seat's "ready for the next game" check landing */
 @keyframes readyCheck { from { opacity: 0; transform: scale(0.4); } to { opacity: 1; transform: scale(1); } }
 @keyframes clockLowPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
-@keyframes connPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+/* one full lap of the reconnecting infinity loop (pathLength 100) */
+@keyframes connInfinity { to { stroke-dashoffset: -100; } }
 @keyframes scoreFlashWin {
 	0% { color: var(--win); transform: scale(1.3); }
 	45% { color: var(--win); }

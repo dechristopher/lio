@@ -109,7 +109,6 @@ templ header(width string) {
 				<span class="font-display text-[clamp(0.9rem,17vw_-_22px,1.5rem)] font-bold tracking-tight text-fg"><span class="text-accent">octad</span>.gg</span>
 			</a>
 			<div class="mt-1 flex min-w-0 items-center gap-2 text-[10px] font-semibold tracking-widest leading-none">
-				<span class="text-warn uppercase">beta</span>
 				@connIndicator()
 			</div>
 		</div>
@@ -236,9 +235,24 @@ templ header(width string) {
 // room socket via lio.js, or the home TV widget via lio-tv.js) first reports its
 // state. The dot color + label are driven by the JS-toggled conn-online /
 // conn-reconnecting / conn-offline state classes.
+//
+// While reconnecting, the dot gives way to a wide, bowtie-shaped infinity sign:
+// a faint track of the loop with an amber segment running around it, and the
+// "reconnecting…" label is hidden from view (it stays readable to a screen
+// reader, which is what announces this status region). Both marks are always
+// in the markup and the state class picks which one shows. The figure is no
+// taller than the dot's row, so the swap never changes the header's height.
 templ connIndicator() {
 	<span id="connIndicator" class="conn-indicator hidden" role="status" aria-live="polite" title="Connection">
 		<span class="conn-dot"></span>
+		<svg class="conn-infinity" viewBox="0 0 28 10" aria-hidden="true">
+			// One closed figure eight through the centre (14,5). The lobes are
+			// tallest at their outer ends and pinch to a knot at the centre, which
+			// is what gives the bowtie shape. The tangent is continuous at every
+			// joint, so the running segment never kinks.
+			<path class="conn-infinity-track" d="M14 5C17 1.5 21 .8 24.5 1C27 1.2 27 8.8 24.5 9C21 9.2 17 8.5 14 5C11 1.5 7 .8 3.5 1C1 1.2 1 8.8 3.5 9C7 9.2 11 8.5 14 5Z"></path>
+			<path class="conn-infinity-trace" pathLength="100" d="M14 5C17 1.5 21 .8 24.5 1C27 1.2 27 8.8 24.5 9C21 9.2 17 8.5 14 5C11 1.5 7 .8 3.5 1C1 1.2 1 8.8 3.5 9C7 9.2 11 8.5 14 5Z"></path>
+		</svg>
 		<span class="conn-label"></span>
 	</span>
 }
@@ -253,7 +267,7 @@ templ connScript() {
 			const el = document.getElementById("connIndicator");
 			const dot = el ? el.querySelector(".conn-dot") : null;
 			const label = el ? el.querySelector(".conn-label") : null;
-			const states = ["conn-online", "conn-reconnecting", "conn-offline"];
+			const states = ["conn-online", "conn-reconnecting", "conn-updating", "conn-offline"];
 			window.lioConn = {
 				// set(state, latencyMs?) — state ∈ {"online","reconnecting","updating","offline"}
 				// ("updating" is the server-restart close: styled like
@@ -270,7 +284,9 @@ templ connScript() {
 						el.classList.add("conn-offline");
 						text = "offline";
 					} else if (state === "updating") {
-						el.classList.add("conn-reconnecting");
+						// conn-updating keeps this label on screen: unlike a plain
+						// reconnect, it is the only sign the drop is a deploy
+						el.classList.add("conn-reconnecting", "conn-updating");
 						text = "updating…";
 					} else {
 						el.classList.add("conn-reconnecting");
