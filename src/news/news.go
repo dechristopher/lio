@@ -17,6 +17,29 @@ type Item struct {
 // can see or do — not the commit that shipped it.
 var Items = []Item{
 	{
+		Title: "Under the hood",
+		Date:  "Dec 19, 2026",
+		Body: "The new engineering page shows how octad.gg is built and what the server is " +
+			"doing right now, from live rooms to the size of the game archive. It also lists " +
+			"the handicaps of each bot. You'll find it in the footer, and yes, it's for nerds.",
+	},
+	{
+		Title: "Updates at a click",
+		Date:  "Dec 19, 2026",
+		Body: "When we ship a new version, a green update button appears under the octad.gg " +
+			"logo. Click it to load the new version. It's safe mid-game: your game comes back " +
+			"right where you left it. If your connection drops, a small amber infinity sign " +
+			"loops there until you're back.",
+	},
+	{
+		Title: "A tidier profile",
+		Date:  "Dec 19, 2026",
+		Body: "Profiles are shorter and easier to read. Your recent matches now sit near the " +
+			"top, one row per match with a square for each game. Your record, your setups, the " +
+			"bots you've beaten, and your top opponents each have their own small card. On your " +
+			"own profile, one button starts a game against the next bot to beat.",
+	},
+	{
 		Title: "Who's that?",
 		Date:  "Aug 2, 2026",
 		Body: "Hover over any username to see that player's card: their ratings, their record, " +
