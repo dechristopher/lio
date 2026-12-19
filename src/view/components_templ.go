@@ -346,7 +346,7 @@ func header(width string) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 19, "\"><div class=\"flex min-w-0 flex-col items-start leading-none\"><a href=\"/\" class=\"no-underline\"><span class=\"font-display text-[clamp(0.9rem,17vw_-_22px,1.5rem)] font-bold tracking-tight text-fg\"><span class=\"text-accent\">octad</span>.gg</span></a><div class=\"mt-1 flex min-w-0 items-center gap-2 text-[10px] font-semibold tracking-widest leading-none\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 19, "\"><div class=\"flex min-w-0 flex-col items-start leading-none [--wm:clamp(0.9rem,17vw_-_22px,1.5rem)]\"><a href=\"/\" class=\"no-underline\"><span class=\"font-display text-[length:var(--wm)] font-bold tracking-tight text-fg\"><span class=\"text-accent\">octad</span>.gg</span></a><div class=\"mt-[calc(var(--wm)*-0.08)] flex min-w-0 max-w-[calc(var(--wm)*3.05)] items-center gap-2 text-[10px] font-semibold tracking-widest leading-none\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -374,7 +374,7 @@ func header(width string) templ.Component {
 			var templ_7745c5c3_Var17 string
 			templ_7745c5c3_Var17, templ_7745c5c3_Err = templ.JoinStringErrs(viewer(ctx).Username)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 128, Col: 58}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 136, Col: 58}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var17))
 			if templ_7745c5c3_Err != nil {
@@ -509,7 +509,7 @@ func header(width string) templ.Component {
 			var templ_7745c5c3_Var20 string
 			templ_7745c5c3_Var20, templ_7745c5c3_Err = templ.ResolveAttributeValue(asset("lio-feedback.js"))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 210, Col: 46}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 218, Col: 46}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var20)
 			if templ_7745c5c3_Err != nil {
@@ -522,7 +522,7 @@ func header(width string) templ.Component {
 			var templ_7745c5c3_Var21 string
 			templ_7745c5c3_Var21, templ_7745c5c3_Err = templ.ResolveAttributeValue(asset("lio-notify.js"))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 220, Col: 44}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 228, Col: 44}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var21)
 			if templ_7745c5c3_Err != nil {
@@ -540,7 +540,7 @@ func header(width string) templ.Component {
 				var templ_7745c5c3_Var22 string
 				templ_7745c5c3_Var22, templ_7745c5c3_Err = templ.ResolveAttributeValue(asset("lio-follow.js"))
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 226, Col: 45}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 234, Col: 45}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var22)
 				if templ_7745c5c3_Err != nil {
@@ -567,15 +567,20 @@ func header(width string) templ.Component {
 // connIndicator is the unified ("omnibus") connection-health badge in the header.
 // It starts hidden and is revealed by connScript once any live component (the
 // room socket via lio.js, or the home TV widget via lio-tv.js) first reports its
-// state. The dot color + label are driven by the JS-toggled conn-online /
-// conn-reconnecting / conn-offline state classes.
+// state. Its look is driven by the state class connScript sets:
 //
-// While reconnecting, the dot gives way to a wide, bowtie-shaped infinity sign:
-// a faint track of the loop with an amber segment running around it, and the
-// "reconnecting…" label is hidden from view (it stays readable to a screen
-// reader, which is what announces this status region). Both marks are always
-// in the markup and the state class picks which one shows. The figure is no
-// taller than the dot's row, so the swap never changes the header's height.
+//   - conn-online: green dot and the latency ("42ms").
+//   - conn-reconnecting (also a deploy restart): a wide, bowtie-shaped infinity
+//     sign, a faint track of the loop with an amber segment running around it.
+//   - conn-update-ready: a newer build is serving and this page is older. A
+//     green "update" button with a nudging up arrow; a click reloads the page.
+//   - conn-offline: red dot and "offline".
+//
+// Every mark is always in the markup and the state class picks which one shows,
+// and none of them is taller than the row, so a state change never changes the
+// header's height. The label text stays in the page in every state, visually
+// hidden where a mark says it alone: this is an aria-live status region, and
+// the text is what a screen reader announces.
 func connIndicator() templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
@@ -597,7 +602,7 @@ func connIndicator() templ.Component {
 			templ_7745c5c3_Var23 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 40, "<span id=\"connIndicator\" class=\"conn-indicator hidden\" role=\"status\" aria-live=\"polite\" title=\"Connection\"><span class=\"conn-dot\"></span> <svg class=\"conn-infinity\" viewBox=\"0 0 28 10\" aria-hidden=\"true\"><path class=\"conn-infinity-track\" d=\"M14 5C17 1.5 21 .8 24.5 1C27 1.2 27 8.8 24.5 9C21 9.2 17 8.5 14 5C11 1.5 7 .8 3.5 1C1 1.2 1 8.8 3.5 9C7 9.2 11 8.5 14 5Z\"></path> <path class=\"conn-infinity-trace\" pathLength=\"100\" d=\"M14 5C17 1.5 21 .8 24.5 1C27 1.2 27 8.8 24.5 9C21 9.2 17 8.5 14 5C11 1.5 7 .8 3.5 1C1 1.2 1 8.8 3.5 9C7 9.2 11 8.5 14 5Z\"></path></svg> <span class=\"conn-label\"></span></span>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 40, "<span id=\"connIndicator\" class=\"conn-indicator hidden\" role=\"status\" aria-live=\"polite\" title=\"Connection\"><span class=\"conn-dot\"></span> <svg class=\"conn-infinity\" viewBox=\"0 0 28 10\" aria-hidden=\"true\"><path class=\"conn-infinity-track\" d=\"M14 5C17 1.5 21 .8 24.5 1C27 1.2 27 8.8 24.5 9C21 9.2 17 8.5 14 5C11 1.5 7 .8 3.5 1C1 1.2 1 8.8 3.5 9C7 9.2 11 8.5 14 5Z\"></path> <path class=\"conn-infinity-trace\" pathLength=\"100\" d=\"M14 5C17 1.5 21 .8 24.5 1C27 1.2 27 8.8 24.5 9C21 9.2 17 8.5 14 5C11 1.5 7 .8 3.5 1C1 1.2 1 8.8 3.5 9C7 9.2 11 8.5 14 5Z\"></path></svg> <span class=\"conn-label\"></span> <button type=\"button\" class=\"conn-update\" data-conn-update title=\"A new version of octad.gg is ready. Click to load it.\"><svg class=\"conn-update-arrow\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><path d=\"M5 8.6V1.8M2 4.6 5 1.6l3 3\"></path></svg> <span>update</span></button></span>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -609,6 +614,12 @@ func connIndicator() templ.Component {
 // WebSocket clients call. It stays inlined in the header (unlike lio-nav.js) so it is
 // present on every page regardless of which JS bundle a page loads. It is
 // defensive: a no-op when the indicator element is absent.
+//
+// set() reports the socket's state; update() reports that a newer build is
+// serving (from lioUpdateNotice). An update is sticky: the next latency report
+// would otherwise paint over it within seconds. It shows while the socket is
+// online, because that is when a reload can reach the new build; a drop shows
+// the drop, and the update returns with the connection.
 func connScript() templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
@@ -630,7 +641,7 @@ func connScript() templ.Component {
 			templ_7745c5c3_Var24 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 41, "<script>\n\t\t(function () {\n\t\t\tconst el = document.getElementById(\"connIndicator\");\n\t\t\tconst dot = el ? el.querySelector(\".conn-dot\") : null;\n\t\t\tconst label = el ? el.querySelector(\".conn-label\") : null;\n\t\t\tconst states = [\"conn-online\", \"conn-reconnecting\", \"conn-updating\", \"conn-offline\"];\n\t\t\twindow.lioConn = {\n\t\t\t\t// set(state, latencyMs?) — state ∈ {\"online\",\"reconnecting\",\"updating\",\"offline\"}\n\t\t\t\t// (\"updating\" is the server-restart close: styled like\n\t\t\t\t// reconnecting but labeled so the drop reads as a deploy)\n\t\t\t\tset: function (state, latencyMs) {\n\t\t\t\t\tif (!el) { return; }\n\t\t\t\t\tel.classList.remove(\"hidden\");\n\t\t\t\t\tstates.forEach((c) => el.classList.remove(c));\n\t\t\t\t\tlet text;\n\t\t\t\t\tif (state === \"online\") {\n\t\t\t\t\t\tel.classList.add(\"conn-online\");\n\t\t\t\t\t\ttext = (typeof latencyMs === \"number\") ? Math.round(latencyMs) + \"ms\" : \"connected\";\n\t\t\t\t\t} else if (state === \"offline\") {\n\t\t\t\t\t\tel.classList.add(\"conn-offline\");\n\t\t\t\t\t\ttext = \"offline\";\n\t\t\t\t\t} else if (state === \"updating\") {\n\t\t\t\t\t\t// conn-updating keeps this label on screen: unlike a plain\n\t\t\t\t\t\t// reconnect, it is the only sign the drop is a deploy\n\t\t\t\t\t\tel.classList.add(\"conn-reconnecting\", \"conn-updating\");\n\t\t\t\t\t\ttext = \"updating…\";\n\t\t\t\t\t} else {\n\t\t\t\t\t\tel.classList.add(\"conn-reconnecting\");\n\t\t\t\t\t\ttext = \"reconnecting…\";\n\t\t\t\t\t}\n\t\t\t\t\tif (label) { label.textContent = text; }\n\t\t\t\t\tel.title = \"Connection: \" + (state === \"online\" ? \"connected\" : state);\n\t\t\t\t}\n\t\t\t};\n\t\t})();\n\t</script>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 41, "<script>\n\t\t(function () {\n\t\t\tconst el = document.getElementById(\"connIndicator\");\n\t\t\tconst label = el ? el.querySelector(\".conn-label\") : null;\n\t\t\tconst states = [\"conn-online\", \"conn-reconnecting\", \"conn-update-ready\", \"conn-offline\"];\n\t\t\tlet pending = false;\n\t\t\tlet last = null;\n\t\t\tfunction render(state, latencyMs) {\n\t\t\t\tel.classList.remove(\"hidden\");\n\t\t\t\tstates.forEach((c) => el.classList.remove(c));\n\t\t\t\tlet text;\n\t\t\t\tif (state === \"online\" && pending) {\n\t\t\t\t\tel.classList.add(\"conn-update-ready\");\n\t\t\t\t\ttext = \"update available\";\n\t\t\t\t\tel.title = \"A new version of octad.gg is ready\";\n\t\t\t\t} else if (state === \"online\") {\n\t\t\t\t\tel.classList.add(\"conn-online\");\n\t\t\t\t\ttext = (typeof latencyMs === \"number\") ? Math.round(latencyMs) + \"ms\" : \"connected\";\n\t\t\t\t} else if (state === \"offline\") {\n\t\t\t\t\tel.classList.add(\"conn-offline\");\n\t\t\t\t\ttext = \"offline\";\n\t\t\t\t} else {\n\t\t\t\t\t// \"updating\" is the server-restart close. It reads as a\n\t\t\t\t\t// reconnect; the update button follows once the new build\n\t\t\t\t\t// answers.\n\t\t\t\t\tel.classList.add(\"conn-reconnecting\");\n\t\t\t\t\ttext = state === \"updating\" ? \"updating…\" : \"reconnecting…\";\n\t\t\t\t}\n\t\t\t\tif (label) { label.textContent = text; }\n\t\t\t\tif (!(state === \"online\" && pending)) {\n\t\t\t\t\tel.title = \"Connection: \" + (state === \"online\" ? \"connected\" : state);\n\t\t\t\t}\n\t\t\t}\n\t\t\tif (el) {\n\t\t\t\tconst btn = el.querySelector(\"[data-conn-update]\");\n\t\t\t\tif (btn) { btn.addEventListener(\"click\", () => window.location.reload()); }\n\t\t\t}\n\t\t\twindow.lioConn = {\n\t\t\t\t// set(state, latencyMs?) — state ∈ {\"online\",\"reconnecting\",\"updating\",\"offline\"}\n\t\t\t\tset: function (state, latencyMs) {\n\t\t\t\t\tif (!el) { return; }\n\t\t\t\t\tlast = [state, latencyMs];\n\t\t\t\t\trender(state, latencyMs);\n\t\t\t\t},\n\t\t\t\t// update() — a newer build is serving than the one that rendered\n\t\t\t\t// this page\n\t\t\t\tupdate: function () {\n\t\t\t\t\tif (!el || pending) { return; }\n\t\t\t\t\tpending = true;\n\t\t\t\t\trender.apply(null, last || [\"online\"]);\n\t\t\t\t}\n\t\t\t};\n\t\t})();\n\t</script>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -639,14 +650,15 @@ func connScript() templ.Component {
 }
 
 // updateNoticeScript defines window.lioUpdateNotice — the shared "site
-// updated, refresh" prompt. Every socket client (the room/waiting sockets in
-// lio.js, the home-page TV socket in lio-tv.js) feeds it the version carried
-// by the server's one-shot "si" hello; it compares that against the version
-// this page was rendered by (the lio-version meta tag) and surfaces a passive
-// refresh prompt on mismatch. Inlined in the header (like connScript) so it is
-// present on every page regardless of which JS bundle the page loads. Passive
-// on purpose: a mid-game refresh is safe (full state resync on connect) but
-// forcing one mid-think would be hostile.
+// updated" check. Every socket client (the room/waiting sockets in lio.js, the
+// home-page TV socket in lio-tv.js, the notification socket in lio-notify.js)
+// feeds it the version carried by the server's one-shot "si" hello; it compares
+// that against the version this page was rendered by (the lio-version meta tag)
+// and, on a mismatch, turns the header's connection indicator into its
+// "update" button. Inlined in the header (like connScript) so it is present on
+// every page regardless of which JS bundle the page loads. Passive on purpose:
+// a mid-game refresh is safe (full state resync on connect) but forcing one
+// mid-think would be hostile, so the page waits for the click.
 func updateNoticeScript() templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
@@ -668,7 +680,7 @@ func updateNoticeScript() templ.Component {
 			templ_7745c5c3_Var25 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 42, "<script>\n\t\t(function () {\n\t\t\twindow.lioUpdateNotice = function (version) {\n\t\t\t\tconst rendered = document.querySelector('meta[name=\"lio-version\"]');\n\t\t\t\tif (!rendered || !version || version === rendered.content) {\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif (document.getElementById(\"updateNotice\")) {\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tconsole.log(\"Server updated: \" + rendered.content + \" -> \" + version);\n\t\t\t\tconst notice = document.createElement(\"div\");\n\t\t\t\tnotice.id = \"updateNotice\";\n\t\t\t\tnotice.setAttribute(\"role\", \"status\");\n\t\t\t\tnotice.className = \"fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-line-strong bg-elevated px-4 py-2.5 shadow-lg\";\n\t\t\t\tnotice.innerHTML =\n\t\t\t\t\t'<span class=\"text-sm font-medium text-fg\"><span class=\"text-accent\">octad</span>.gg has been updated.</span>' +\n\t\t\t\t\t'<button type=\"button\" class=\"rounded-md border border-accent px-2.5 py-1 text-xs font-bold uppercase tracking-wide text-accent hover:bg-accent/10\" onclick=\"window.location.reload()\">Refresh</button>' +\n\t\t\t\t\t'<button type=\"button\" class=\"text-xs text-fg-muted hover:text-fg\" aria-label=\"Dismiss\" onclick=\"this.parentElement.remove()\">✕</button>';\n\t\t\t\tdocument.body.appendChild(notice);\n\t\t\t};\n\t\t})();\n\t</script>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 42, "<script>\n\t\t(function () {\n\t\t\tlet seen = false;\n\t\t\twindow.lioUpdateNotice = function (version) {\n\t\t\t\tconst rendered = document.querySelector('meta[name=\"lio-version\"]');\n\t\t\t\tif (seen || !rendered || !version || version === rendered.content) {\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tseen = true;\n\t\t\t\tconsole.log(\"Server updated: \" + rendered.content + \" -> \" + version);\n\t\t\t\tif (window.lioConn) { window.lioConn.update(); }\n\t\t\t};\n\t\t})();\n\t</script>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -849,7 +861,7 @@ func prefSwitch(key, label, hint string, on bool) templ.Component {
 		var templ_7745c5c3_Var28 string
 		templ_7745c5c3_Var28, templ_7745c5c3_Err = templ.ResolveAttributeValue(key)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 421, Col: 18}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 456, Col: 18}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var28)
 		if templ_7745c5c3_Err != nil {
@@ -872,7 +884,7 @@ func prefSwitch(key, label, hint string, on bool) templ.Component {
 		var templ_7745c5c3_Var29 string
 		templ_7745c5c3_Var29, templ_7745c5c3_Err = templ.JoinStringErrs(label)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 425, Col: 42}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 460, Col: 42}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var29))
 		if templ_7745c5c3_Err != nil {
@@ -885,7 +897,7 @@ func prefSwitch(key, label, hint string, on bool) templ.Component {
 		var templ_7745c5c3_Var30 string
 		templ_7745c5c3_Var30, templ_7745c5c3_Err = templ.JoinStringErrs(hint)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 426, Col: 38}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 461, Col: 38}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var30))
 		if templ_7745c5c3_Err != nil {
@@ -931,7 +943,7 @@ func boardSwatch(name, label, light, dark string) templ.Component {
 		var templ_7745c5c3_Var32 string
 		templ_7745c5c3_Var32, templ_7745c5c3_Err = templ.ResolveAttributeValue(name)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 437, Col: 44}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 472, Col: 44}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var32)
 		if templ_7745c5c3_Err != nil {
@@ -944,7 +956,7 @@ func boardSwatch(name, label, light, dark string) templ.Component {
 		var templ_7745c5c3_Var33 string
 		templ_7745c5c3_Var33, templ_7745c5c3_Err = templ.ResolveAttributeValue(label)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 437, Col: 60}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 472, Col: 60}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var33)
 		if templ_7745c5c3_Err != nil {
@@ -957,7 +969,7 @@ func boardSwatch(name, label, light, dark string) templ.Component {
 		var templ_7745c5c3_Var34 string
 		templ_7745c5c3_Var34, templ_7745c5c3_Err = templ.ResolveAttributeValue(label)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 437, Col: 81}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 472, Col: 81}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var34)
 		if templ_7745c5c3_Err != nil {
@@ -970,7 +982,7 @@ func boardSwatch(name, label, light, dark string) templ.Component {
 		var templ_7745c5c3_Var35 string
 		templ_7745c5c3_Var35, templ_7745c5c3_Err = templruntime.SanitizeStyleAttributeValues("--l:" + light + ";--d:" + dark)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 438, Col: 62}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 473, Col: 62}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var35))
 		if templ_7745c5c3_Err != nil {
@@ -1016,7 +1028,7 @@ func pieceOption(name, label string) templ.Component {
 		var templ_7745c5c3_Var37 string
 		templ_7745c5c3_Var37, templ_7745c5c3_Err = templ.ResolveAttributeValue(name)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 447, Col: 44}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 482, Col: 44}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var37)
 		if templ_7745c5c3_Err != nil {
@@ -1029,7 +1041,7 @@ func pieceOption(name, label string) templ.Component {
 		var templ_7745c5c3_Var38 string
 		templ_7745c5c3_Var38, templ_7745c5c3_Err = templ.ResolveAttributeValue(label)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 447, Col: 60}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 482, Col: 60}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var38)
 		if templ_7745c5c3_Err != nil {
@@ -1042,7 +1054,7 @@ func pieceOption(name, label string) templ.Component {
 		var templ_7745c5c3_Var39 string
 		templ_7745c5c3_Var39, templ_7745c5c3_Err = templ.ResolveAttributeValue("/res/img/" + name + "/wK.svg")
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 449, Col: 44}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 484, Col: 44}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var39)
 		if templ_7745c5c3_Err != nil {
@@ -1055,7 +1067,7 @@ func pieceOption(name, label string) templ.Component {
 		var templ_7745c5c3_Var40 string
 		templ_7745c5c3_Var40, templ_7745c5c3_Err = templ.ResolveAttributeValue("/res/img/" + name + "/wP.svg")
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 450, Col: 44}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 485, Col: 44}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var40)
 		if templ_7745c5c3_Err != nil {
@@ -1068,7 +1080,7 @@ func pieceOption(name, label string) templ.Component {
 		var templ_7745c5c3_Var41 string
 		templ_7745c5c3_Var41, templ_7745c5c3_Err = templ.JoinStringErrs(label)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 452, Col: 35}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 487, Col: 35}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var41))
 		if templ_7745c5c3_Err != nil {
@@ -1110,7 +1122,7 @@ func prefStub(label string) templ.Component {
 		var templ_7745c5c3_Var43 string
 		templ_7745c5c3_Var43, templ_7745c5c3_Err = templ.JoinStringErrs(label)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 458, Col: 51}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 493, Col: 51}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var43))
 		if templ_7745c5c3_Err != nil {
@@ -1726,7 +1738,7 @@ func footerContent(meta Meta) templ.Component {
 		var templ_7745c5c3_Var68 string
 		templ_7745c5c3_Var68, templ_7745c5c3_Err = templ.JoinStringErrs(meta.Version)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 710, Col: 147}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 745, Col: 147}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var68))
 		if templ_7745c5c3_Err != nil {
@@ -1898,7 +1910,7 @@ func quickGameButtons() templ.Component {
 		var templ_7745c5c3_Var76 string
 		templ_7745c5c3_Var76, templ_7745c5c3_Err = templ.ResolveAttributeValue(createBlockedTitle(ctx, "Quick game vs human"))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 754, Col: 130}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 789, Col: 130}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var76)
 		if templ_7745c5c3_Err != nil {
@@ -1929,7 +1941,7 @@ func quickGameButtons() templ.Component {
 		var templ_7745c5c3_Var77 string
 		templ_7745c5c3_Var77, templ_7745c5c3_Err = templ.JoinStringErrs(variant.QuickHuman.Name)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 759, Col: 66}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 794, Col: 66}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var77))
 		if templ_7745c5c3_Err != nil {
@@ -1942,7 +1954,7 @@ func quickGameButtons() templ.Component {
 		var templ_7745c5c3_Var78 string
 		templ_7745c5c3_Var78, templ_7745c5c3_Err = templ.ResolveAttributeValue(createBlockedTitle(ctx, "Quick game vs the computer"))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 763, Col: 144}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 798, Col: 144}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var78)
 		if templ_7745c5c3_Err != nil {
@@ -1973,7 +1985,7 @@ func quickGameButtons() templ.Component {
 		var templ_7745c5c3_Var79 string
 		templ_7745c5c3_Var79, templ_7745c5c3_Err = templ.JoinStringErrs(variant.QuickComputer.Name)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 768, Col: 69}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 803, Col: 69}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var79))
 		if templ_7745c5c3_Err != nil {
@@ -2022,7 +2034,7 @@ func createGameButton() templ.Component {
 		var templ_7745c5c3_Var82 string
 		templ_7745c5c3_Var82, templ_7745c5c3_Err = templ.ResolveAttributeValue(createBlockedTitle(ctx, "Create a custom game"))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 777, Col: 136}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 812, Col: 136}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var82)
 		if templ_7745c5c3_Err != nil {
@@ -2120,7 +2132,7 @@ func board(payload message.RoomTemplatePayload) templ.Component {
 		var templ_7745c5c3_Var87 string
 		templ_7745c5c3_Var87, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.FormatBool(payload.IsSpectator))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 800, Col: 122}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 835, Col: 122}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var87)
 		if templ_7745c5c3_Err != nil {
@@ -2133,7 +2145,7 @@ func board(payload message.RoomTemplatePayload) templ.Component {
 		var templ_7745c5c3_Var88 string
 		templ_7745c5c3_Var88, templ_7745c5c3_Err = templ.ResolveAttributeValue(payload.AnchorID)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 800, Col: 155}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 835, Col: 155}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var88)
 		if templ_7745c5c3_Err != nil {
@@ -2146,7 +2158,7 @@ func board(payload message.RoomTemplatePayload) templ.Component {
 		var templ_7745c5c3_Var89 string
 		templ_7745c5c3_Var89, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.FormatInt(payload.Variant.Control.Time.Centi(), 10))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 800, Col: 227}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 835, Col: 227}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var89)
 		if templ_7745c5c3_Err != nil {
@@ -2159,7 +2171,7 @@ func board(payload message.RoomTemplatePayload) templ.Component {
 		var templ_7745c5c3_Var90 string
 		templ_7745c5c3_Var90, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.FormatBool(payload.Variant.Casual))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 800, Col: 286}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 835, Col: 286}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var90)
 		if templ_7745c5c3_Err != nil {
@@ -2172,7 +2184,7 @@ func board(payload message.RoomTemplatePayload) templ.Component {
 		var templ_7745c5c3_Var91 string
 		templ_7745c5c3_Var91, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.FormatBool(payload.Variant.Deploy))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 800, Col: 345}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 835, Col: 345}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var91)
 		if templ_7745c5c3_Err != nil {
@@ -2185,7 +2197,7 @@ func board(payload message.RoomTemplatePayload) templ.Component {
 		var templ_7745c5c3_Var92 string
 		templ_7745c5c3_Var92, templ_7745c5c3_Err = templ.ResolveAttributeValue(controlTitle(payload, "Start the next game now"))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 889, Col: 140}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 924, Col: 140}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var92)
 		if templ_7745c5c3_Err != nil {
@@ -2208,7 +2220,7 @@ func board(payload message.RoomTemplatePayload) templ.Component {
 		var templ_7745c5c3_Var93 string
 		templ_7745c5c3_Var93, templ_7745c5c3_Err = templ.ResolveAttributeValue(controlTitle(payload, "Play again"))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 890, Col: 126}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 925, Col: 126}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var93)
 		if templ_7745c5c3_Err != nil {
@@ -2221,7 +2233,7 @@ func board(payload message.RoomTemplatePayload) templ.Component {
 		var templ_7745c5c3_Var94 string
 		templ_7745c5c3_Var94, templ_7745c5c3_Err = templ.ResolveAttributeValue(botRematchURL(payload))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 890, Col: 170}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 925, Col: 170}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var94)
 		if templ_7745c5c3_Err != nil {
@@ -2255,7 +2267,7 @@ func board(payload message.RoomTemplatePayload) templ.Component {
 			var templ_7745c5c3_Var95 string
 			templ_7745c5c3_Var95, templ_7745c5c3_Err = templ.ResolveAttributeValue(opp)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 928, Col: 94}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 963, Col: 94}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var95)
 			if templ_7745c5c3_Err != nil {
@@ -2268,7 +2280,7 @@ func board(payload message.RoomTemplatePayload) templ.Component {
 			var templ_7745c5c3_Var96 string
 			templ_7745c5c3_Var96, templ_7745c5c3_Err = templ.JoinStringErrs(opp)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 928, Col: 109}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 963, Col: 109}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var96))
 			if templ_7745c5c3_Err != nil {
@@ -2337,7 +2349,7 @@ func timelineName(t title.Title, name, href string) templ.Component {
 			var templ_7745c5c3_Var98 string
 			templ_7745c5c3_Var98, templ_7745c5c3_Err = templ.JoinStringErrs(name)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 960, Col: 30}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 995, Col: 30}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var98))
 			if templ_7745c5c3_Err != nil {
@@ -2355,7 +2367,7 @@ func timelineName(t title.Title, name, href string) templ.Component {
 			var templ_7745c5c3_Var99 templ.SafeURL
 			templ_7745c5c3_Var99, templ_7745c5c3_Err = templ.JoinURLErrs(templ.SafeURL(href))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 962, Col: 51}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 997, Col: 51}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var99))
 			if templ_7745c5c3_Err != nil {
@@ -2376,7 +2388,7 @@ func timelineName(t title.Title, name, href string) templ.Component {
 			var templ_7745c5c3_Var100 string
 			templ_7745c5c3_Var100, templ_7745c5c3_Err = templ.JoinStringErrs(name)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 964, Col: 31}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 999, Col: 31}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var100))
 			if templ_7745c5c3_Err != nil {
@@ -2441,7 +2453,7 @@ func playerName(t title.Title, username, href string) templ.Component {
 			var templ_7745c5c3_Var102 string
 			templ_7745c5c3_Var102, templ_7745c5c3_Err = templ.JoinStringErrs(username)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 989, Col: 43}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1024, Col: 43}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var102))
 			if templ_7745c5c3_Err != nil {
@@ -2459,7 +2471,7 @@ func playerName(t title.Title, username, href string) templ.Component {
 			var templ_7745c5c3_Var103 templ.SafeURL
 			templ_7745c5c3_Var103, templ_7745c5c3_Err = templ.JoinURLErrs(templ.SafeURL(href))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 991, Col: 51}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1026, Col: 51}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var103))
 			if templ_7745c5c3_Err != nil {
@@ -2480,7 +2492,7 @@ func playerName(t title.Title, username, href string) templ.Component {
 			var templ_7745c5c3_Var104 string
 			templ_7745c5c3_Var104, templ_7745c5c3_Err = templ.JoinStringErrs(username)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 993, Col: 44}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1028, Col: 44}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var104))
 			if templ_7745c5c3_Err != nil {
@@ -2524,7 +2536,7 @@ func playerTitle(t title.Title) templ.Component {
 			var templ_7745c5c3_Var106 string
 			templ_7745c5c3_Var106, templ_7745c5c3_Err = templ.ResolveAttributeValue(t.Tooltip())
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1000, Col: 48}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1035, Col: 48}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var106)
 			if templ_7745c5c3_Err != nil {
@@ -2537,7 +2549,7 @@ func playerTitle(t title.Title) templ.Component {
 			var templ_7745c5c3_Var107 string
 			templ_7745c5c3_Var107, templ_7745c5c3_Err = templ.JoinStringErrs(t.Code)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1000, Col: 59}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1035, Col: 59}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var107))
 			if templ_7745c5c3_Err != nil {
@@ -2593,7 +2605,7 @@ func clock(seatTitle title.Title, name string, botGlyph string, rating string, r
 			var templ_7745c5c3_Var109 string
 			templ_7745c5c3_Var109, templ_7745c5c3_Err = templ.JoinStringErrs(botGlyph)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1020, Col: 62}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1055, Col: 62}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var109))
 			if templ_7745c5c3_Err != nil {
@@ -2612,7 +2624,7 @@ func clock(seatTitle title.Title, name string, botGlyph string, rating string, r
 			var templ_7745c5c3_Var110 templ.SafeURL
 			templ_7745c5c3_Var110, templ_7745c5c3_Err = templ.JoinURLErrs(templ.SafeURL(profile))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1026, Col: 57}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1061, Col: 57}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var110))
 			if templ_7745c5c3_Err != nil {
@@ -2633,7 +2645,7 @@ func clock(seatTitle title.Title, name string, botGlyph string, rating string, r
 			var templ_7745c5c3_Var111 string
 			templ_7745c5c3_Var111, templ_7745c5c3_Err = templ.JoinStringErrs(name)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1028, Col: 36}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1063, Col: 36}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var111))
 			if templ_7745c5c3_Err != nil {
@@ -2655,7 +2667,7 @@ func clock(seatTitle title.Title, name string, botGlyph string, rating string, r
 			var templ_7745c5c3_Var112 string
 			templ_7745c5c3_Var112, templ_7745c5c3_Err = templ.JoinStringErrs(name)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1032, Col: 35}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1067, Col: 35}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var112))
 			if templ_7745c5c3_Err != nil {
@@ -2674,7 +2686,7 @@ func clock(seatTitle title.Title, name string, botGlyph string, rating string, r
 			var templ_7745c5c3_Var113 string
 			templ_7745c5c3_Var113, templ_7745c5c3_Err = templ.JoinStringErrs(rating)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1036, Col: 46}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1071, Col: 46}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var113))
 			if templ_7745c5c3_Err != nil {
@@ -2710,7 +2722,7 @@ func clock(seatTitle title.Title, name string, botGlyph string, rating string, r
 				var templ_7745c5c3_Var116 string
 				templ_7745c5c3_Var116, templ_7745c5c3_Err = templ.JoinStringErrs(ratingDeltaText(ratingDelta))
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1038, Col: 105}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1073, Col: 105}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var116))
 				if templ_7745c5c3_Err != nil {
@@ -2782,7 +2794,7 @@ func seatBotMarker(isBot bool, glyph string) templ.Component {
 				var templ_7745c5c3_Var118 string
 				templ_7745c5c3_Var118, templ_7745c5c3_Err = templ.JoinStringErrs(glyph)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1068, Col: 58}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/components.templ`, Line: 1103, Col: 58}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var118))
 				if templ_7745c5c3_Err != nil {

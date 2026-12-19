@@ -3650,10 +3650,10 @@
 	.tv-side-score.score-loss { animation: scoreFlashLoss 1.1s var(--ease-snappy); }
 
 	/* omnibus connection indicator, fed by window.lioConn. Lives in the header
-	   sub-row beside the ALPHA tag, so it's bubble-less and inherits that row's
-	   micro-label type (10px uppercase tracking-widest); the row's gap sets it
-	   off from ALPHA. Starts hidden (Tailwind .hidden wins until the first
-	   report removes it). */
+	   row tucked under the wordmark's "octad", so it's bubble-less and inherits
+	   that row's micro-label type (10px, tracking-widest). The row is capped
+	   short of the "gg" (see header in components.templ). Starts hidden
+	   (Tailwind .hidden wins until the first report removes it). */
 	.conn-indicator {
 		display: inline-flex;
 		align-items: center;
@@ -3668,20 +3668,34 @@
 		white-space: nowrap;
 		user-select: none;
 		min-width: 0;
+		margin-left: 0.3rem;
 	}
-	/* the label shows in full whenever the header has room; on the tightest
-	   widths a long transient label (reconnecting…/updating…) ellipsizes rather
-	   than forcing horizontal scroll (the dot color still signals the state).
-	   Pairs with the min-w-0 on the header's left column + beta/conn row. */
+	/* the label ellipsizes rather than running under the "gg" or forcing a
+	   horizontal scroll; the dot colour still signals the state. Pairs with the
+	   min-w-0 and max-width on the header's connection row. */
 	.conn-label { overflow: hidden; text-overflow: ellipsis; }
 	.conn-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--text-subtle); flex: none; }
 	.conn-online .conn-dot { background: var(--win); }
 	.conn-offline .conn-dot { background: var(--loss); }
+	.conn-offline .conn-label { color: var(--loss); }
 
-	/* Reconnecting: the dot gives way to a wide, bowtie-shaped infinity sign in
-	   the same amber as the label. A faint track draws the whole loop and a
-	   bright segment runs around it. pathLength="100" on the segment's path
-	   makes the dash lengths percentages of the loop. Stroke widths are in
+	/* Where a mark says the state alone (the infinity, the update button), the
+	   label leaves the screen but not the page: the indicator is an aria-live
+	   status region, and this text is what a screen reader announces. */
+	.conn-reconnecting .conn-label,
+	.conn-update-ready .conn-label {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	/* Reconnecting (and a deploy restart): the dot gives way to a wide,
+	   bowtie-shaped infinity sign in amber. A faint track draws the whole loop
+	   and a bright segment runs around it. pathLength="100" on the segment's
+	   path makes the dash lengths percentages of the loop. Stroke widths are in
 	   viewBox units (0.72px each at this size). 7.2px tall keeps it inside the
 	   10px row, so swapping it for the dot never moves the header. */
 	.conn-infinity { display: none; flex: none; width: 20px; height: 7.2px; overflow: visible; }
@@ -3695,18 +3709,6 @@
 		stroke-linejoin: round;
 	}
 	.conn-infinity-track { opacity: 0.28; }
-	/* The infinity says it alone, so the "reconnecting…" label leaves the
-	   screen but not the page: the indicator is an aria-live status region,
-	   and this text is what a screen reader announces. "updating…" (a deploy)
-	   stays visible; it is the only sign the drop is not the network. */
-	.conn-reconnecting:not(.conn-updating) .conn-label {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip-path: inset(50%);
-		white-space: nowrap;
-	}
 	.conn-infinity-trace {
 		stroke-dasharray: 30 70;
 		animation: connInfinity 1.4s linear infinite;
@@ -3715,8 +3717,59 @@
 	@media (prefers-reduced-motion: reduce) {
 		.conn-infinity-trace { stroke-dasharray: none; }
 	}
-	.conn-reconnecting .conn-label { color: var(--warn); }
-	.conn-offline .conn-label { color: var(--loss); }
+
+	/* A newer build is serving: a green "update" button that asks to be
+	   pressed, with an up arrow that nudges upward every couple of seconds.
+	   Its layout box is exactly the row's 10px. The pill is drawn by ::before
+	   and reaches 1px above and 2px below that box, so it reads as a button
+	   without making the header any taller. It reaches less far up because the
+	   row is tucked under the wordmark, and more would touch the letters. isolation keeps the z-index:-1 pill above
+	   the header's own background. Green is --win, the colour the online dot
+	   already uses: an update is good news, and the board theme does not
+	   retint it. */
+	.conn-update {
+		display: none;
+		position: relative;
+		isolation: isolate;
+		align-items: center;
+		gap: 0.3rem;
+		height: 10px;
+		padding: 0 0.45rem 0 0.35rem;
+		border: 0;
+		background: none;
+		font: inherit;
+		letter-spacing: inherit;
+		line-height: 1;
+		color: var(--win);
+		cursor: pointer;
+	}
+	.conn-update::before {
+		content: "";
+		position: absolute;
+		inset: -1px 0 -2px;
+		z-index: -1;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--win) 14%, transparent);
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--win) 50%, transparent);
+		transition: background-color 150ms var(--ease-snappy), box-shadow 150ms var(--ease-snappy);
+	}
+	.conn-update:hover::before { background: color-mix(in srgb, var(--win) 26%, transparent); }
+	/* the focus ring goes on the pill, not on the 10px box inside it */
+	.conn-update:focus-visible { outline: none; }
+	.conn-update:focus-visible::before { box-shadow: 0 0 0 2px var(--focus-ring); }
+	.conn-update-arrow {
+		flex: none;
+		width: 8px;
+		height: 8px;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.8;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+		animation: connNudge 2.2s var(--ease-snappy) infinite;
+	}
+	.conn-update-ready .conn-dot { display: none; }
+	.conn-update-ready .conn-update { display: inline-flex; }
 
 	/* ---- username hover card (arch/PLAYER_CARD.md) ----
 	   Built at runtime by lio-card.js, so every class here is a plain component
@@ -7174,6 +7227,8 @@
 @keyframes clockLowPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
 /* one full lap of the reconnecting infinity loop (pathLength 100) */
 @keyframes connInfinity { to { stroke-dashoffset: -100; } }
+/* the update arrow's nudge: two quick lifts, then a rest */
+@keyframes connNudge { 0%, 40%, 100% { transform: translateY(0); } 10%, 30% { transform: translateY(-1.5px); } 20% { transform: translateY(0); } }
 @keyframes scoreFlashWin {
 	0% { color: var(--win); transform: scale(1.3); }
 	45% { color: var(--win); }

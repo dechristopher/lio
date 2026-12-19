@@ -97,7 +97,9 @@ templ header(width string) {
 	@maintenanceNotice(width)
 	@siteNotice(width)
 	<header class={ "flex items-center justify-between gap-4 max-[400px]:gap-2 pt-1 pb-3 " + width }>
-		<div class="flex min-w-0 flex-col items-start leading-none">
+		// --wm is the wordmark's font size. The connection row below is placed in
+		// units of it, so the two stay fitted together at every width.
+		<div class="flex min-w-0 flex-col items-start leading-none [--wm:clamp(0.9rem,17vw_-_22px,1.5rem)]">
 			<a href="/" class="no-underline">
 				// wordmark: text-2xl (1.5rem) capped, staying full-size well into narrow
 				// viewports. The control cluster is now bare text + icons (the theme
@@ -106,9 +108,15 @@ templ header(width string) {
 				// needs to give ground. It only begins shrinking around ~270px, then
 				// tracks the remaining space down to a 0.9rem floor (~214px). Same 17vw
 				// slope as before; the -22px offset moves the knee from ~330px to ~270px.
-				<span class="font-display text-[clamp(0.9rem,17vw_-_22px,1.5rem)] font-bold tracking-tight text-fg"><span class="text-accent">octad</span>.gg</span>
+				<span class="font-display text-[length:var(--wm)] font-bold tracking-tight text-fg"><span class="text-accent">octad</span>.gg</span>
 			</a>
-			<div class="mt-1 flex min-w-0 items-center gap-2 text-[10px] font-semibold tracking-widest leading-none">
+			// The connection row is tucked up into the space under "octad", which
+			// has no descenders, so it sits level with the "gg" that hangs down to
+			// its right. Measured on Poppins Bold: the first "g" starts 3.1em in,
+			// so the row is capped at 3.05em wide and a label that would run under
+			// the "gg" ellipsizes instead. The 0.08em lift was picked by eye from
+			// 0.04 (reads as a separate line) and 0.12 (crowds the letters).
+			<div class="mt-[calc(var(--wm)*-0.08)] flex min-w-0 max-w-[calc(var(--wm)*3.05)] items-center gap-2 text-[10px] font-semibold tracking-widest leading-none">
 				@connIndicator()
 			</div>
 		</div>
@@ -233,15 +241,20 @@ templ header(width string) {
 // connIndicator is the unified ("omnibus") connection-health badge in the header.
 // It starts hidden and is revealed by connScript once any live component (the
 // room socket via lio.js, or the home TV widget via lio-tv.js) first reports its
-// state. The dot color + label are driven by the JS-toggled conn-online /
-// conn-reconnecting / conn-offline state classes.
+// state. Its look is driven by the state class connScript sets:
 //
-// While reconnecting, the dot gives way to a wide, bowtie-shaped infinity sign:
-// a faint track of the loop with an amber segment running around it, and the
-// "reconnecting…" label is hidden from view (it stays readable to a screen
-// reader, which is what announces this status region). Both marks are always
-// in the markup and the state class picks which one shows. The figure is no
-// taller than the dot's row, so the swap never changes the header's height.
+//   - conn-online: green dot and the latency ("42ms").
+//   - conn-reconnecting (also a deploy restart): a wide, bowtie-shaped infinity
+//     sign, a faint track of the loop with an amber segment running around it.
+//   - conn-update-ready: a newer build is serving and this page is older. A
+//     green "update" button with a nudging up arrow; a click reloads the page.
+//   - conn-offline: red dot and "offline".
+//
+// Every mark is always in the markup and the state class picks which one shows,
+// and none of them is taller than the row, so a state change never changes the
+// header's height. The label text stays in the page in every state, visually
+// hidden where a mark says it alone: this is an aria-live status region, and
+// the text is what a screen reader announces.
 templ connIndicator() {
 	<span id="connIndicator" class="conn-indicator hidden" role="status" aria-live="polite" title="Connection">
 		<span class="conn-dot"></span>
@@ -254,6 +267,12 @@ templ connIndicator() {
 			<path class="conn-infinity-trace" pathLength="100" d="M14 5C17 1.5 21 .8 24.5 1C27 1.2 27 8.8 24.5 9C21 9.2 17 8.5 14 5C11 1.5 7 .8 3.5 1C1 1.2 1 8.8 3.5 9C7 9.2 11 8.5 14 5Z"></path>
 		</svg>
 		<span class="conn-label"></span>
+		<button type="button" class="conn-update" data-conn-update title="A new version of octad.gg is ready. Click to load it.">
+			<svg class="conn-update-arrow" viewBox="0 0 10 10" aria-hidden="true">
+				<path d="M5 8.6V1.8M2 4.6 5 1.6l3 3"></path>
+			</svg>
+			<span>update</span>
+		</button>
 	</span>
 }
 
@@ -261,39 +280,63 @@ templ connIndicator() {
 // WebSocket clients call. It stays inlined in the header (unlike lio-nav.js) so it is
 // present on every page regardless of which JS bundle a page loads. It is
 // defensive: a no-op when the indicator element is absent.
+//
+// set() reports the socket's state; update() reports that a newer build is
+// serving (from lioUpdateNotice). An update is sticky: the next latency report
+// would otherwise paint over it within seconds. It shows while the socket is
+// online, because that is when a reload can reach the new build; a drop shows
+// the drop, and the update returns with the connection.
 templ connScript() {
 	<script>
 		(function () {
 			const el = document.getElementById("connIndicator");
-			const dot = el ? el.querySelector(".conn-dot") : null;
 			const label = el ? el.querySelector(".conn-label") : null;
-			const states = ["conn-online", "conn-reconnecting", "conn-updating", "conn-offline"];
+			const states = ["conn-online", "conn-reconnecting", "conn-update-ready", "conn-offline"];
+			let pending = false;
+			let last = null;
+			function render(state, latencyMs) {
+				el.classList.remove("hidden");
+				states.forEach((c) => el.classList.remove(c));
+				let text;
+				if (state === "online" && pending) {
+					el.classList.add("conn-update-ready");
+					text = "update available";
+					el.title = "A new version of octad.gg is ready";
+				} else if (state === "online") {
+					el.classList.add("conn-online");
+					text = (typeof latencyMs === "number") ? Math.round(latencyMs) + "ms" : "connected";
+				} else if (state === "offline") {
+					el.classList.add("conn-offline");
+					text = "offline";
+				} else {
+					// "updating" is the server-restart close. It reads as a
+					// reconnect; the update button follows once the new build
+					// answers.
+					el.classList.add("conn-reconnecting");
+					text = state === "updating" ? "updating…" : "reconnecting…";
+				}
+				if (label) { label.textContent = text; }
+				if (!(state === "online" && pending)) {
+					el.title = "Connection: " + (state === "online" ? "connected" : state);
+				}
+			}
+			if (el) {
+				const btn = el.querySelector("[data-conn-update]");
+				if (btn) { btn.addEventListener("click", () => window.location.reload()); }
+			}
 			window.lioConn = {
 				// set(state, latencyMs?) — state ∈ {"online","reconnecting","updating","offline"}
-				// ("updating" is the server-restart close: styled like
-				// reconnecting but labeled so the drop reads as a deploy)
 				set: function (state, latencyMs) {
 					if (!el) { return; }
-					el.classList.remove("hidden");
-					states.forEach((c) => el.classList.remove(c));
-					let text;
-					if (state === "online") {
-						el.classList.add("conn-online");
-						text = (typeof latencyMs === "number") ? Math.round(latencyMs) + "ms" : "connected";
-					} else if (state === "offline") {
-						el.classList.add("conn-offline");
-						text = "offline";
-					} else if (state === "updating") {
-						// conn-updating keeps this label on screen: unlike a plain
-						// reconnect, it is the only sign the drop is a deploy
-						el.classList.add("conn-reconnecting", "conn-updating");
-						text = "updating…";
-					} else {
-						el.classList.add("conn-reconnecting");
-						text = "reconnecting…";
-					}
-					if (label) { label.textContent = text; }
-					el.title = "Connection: " + (state === "online" ? "connected" : state);
+					last = [state, latencyMs];
+					render(state, latencyMs);
+				},
+				// update() — a newer build is serving than the one that rendered
+				// this page
+				update: function () {
+					if (!el || pending) { return; }
+					pending = true;
+					render.apply(null, last || ["online"]);
 				}
 			};
 		})();
@@ -301,35 +344,27 @@ templ connScript() {
 }
 
 // updateNoticeScript defines window.lioUpdateNotice — the shared "site
-// updated, refresh" prompt. Every socket client (the room/waiting sockets in
-// lio.js, the home-page TV socket in lio-tv.js) feeds it the version carried
-// by the server's one-shot "si" hello; it compares that against the version
-// this page was rendered by (the lio-version meta tag) and surfaces a passive
-// refresh prompt on mismatch. Inlined in the header (like connScript) so it is
-// present on every page regardless of which JS bundle the page loads. Passive
-// on purpose: a mid-game refresh is safe (full state resync on connect) but
-// forcing one mid-think would be hostile.
+// updated" check. Every socket client (the room/waiting sockets in lio.js, the
+// home-page TV socket in lio-tv.js, the notification socket in lio-notify.js)
+// feeds it the version carried by the server's one-shot "si" hello; it compares
+// that against the version this page was rendered by (the lio-version meta tag)
+// and, on a mismatch, turns the header's connection indicator into its
+// "update" button. Inlined in the header (like connScript) so it is present on
+// every page regardless of which JS bundle the page loads. Passive on purpose:
+// a mid-game refresh is safe (full state resync on connect) but forcing one
+// mid-think would be hostile, so the page waits for the click.
 templ updateNoticeScript() {
 	<script>
 		(function () {
+			let seen = false;
 			window.lioUpdateNotice = function (version) {
 				const rendered = document.querySelector('meta[name="lio-version"]');
-				if (!rendered || !version || version === rendered.content) {
+				if (seen || !rendered || !version || version === rendered.content) {
 					return;
 				}
-				if (document.getElementById("updateNotice")) {
-					return;
-				}
+				seen = true;
 				console.log("Server updated: " + rendered.content + " -> " + version);
-				const notice = document.createElement("div");
-				notice.id = "updateNotice";
-				notice.setAttribute("role", "status");
-				notice.className = "fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-line-strong bg-elevated px-4 py-2.5 shadow-lg";
-				notice.innerHTML =
-					'<span class="text-sm font-medium text-fg"><span class="text-accent">octad</span>.gg has been updated.</span>' +
-					'<button type="button" class="rounded-md border border-accent px-2.5 py-1 text-xs font-bold uppercase tracking-wide text-accent hover:bg-accent/10" onclick="window.location.reload()">Refresh</button>' +
-					'<button type="button" class="text-xs text-fg-muted hover:text-fg" aria-label="Dismiss" onclick="this.parentElement.remove()">✕</button>';
-				document.body.appendChild(notice);
+				if (window.lioConn) { window.lioConn.update(); }
 			};
 		})();
 	</script>
