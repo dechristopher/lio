@@ -16,7 +16,7 @@ type Charset int
 
 const (
 	// Version of lio
-	Version = "v1.12.5"
+	Version = "v1.13.0"
 
 	Hex Charset = iota
 	Base58
