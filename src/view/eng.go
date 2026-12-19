@@ -82,7 +82,7 @@ type EngModule struct {
 type EngPersona struct {
 	Glyph   string
 	Name    string
-	Depth   string // the search depth cap in plies, "none" for the full engine
+	Depth   string // the search depth cap in plies, "full" when uncapped
 	Variety string // "top 3" / "best only"
 	Blunder string // "35%" / "none"
 	Setup   string // "random" / "scored"
@@ -93,14 +93,14 @@ type EngPersona struct {
 var engModuleList = []struct {
 	Path, Name, Role string
 }{
-	{"github.com/dechristopher/octad/v2", "octad", "Rules: move generation, legality, OFEN"},
+	{"github.com/dechristopher/octad/v2", "octad", "Game rules and OFEN"},
 	{"github.com/gofiber/fiber/v3", "Fiber", "HTTP server"},
-	{"github.com/gofiber/contrib/v3/websocket", "Fiber WebSocket", "The realtime socket every page holds"},
-	{"github.com/a-h/templ", "templ", "Typed, server-rendered HTML"},
-	{"github.com/jackc/pgx/v5", "pgx", "PostgreSQL driver and pool"},
-	{"github.com/pressly/goose/v3", "goose", "Schema migrations, run at boot"},
+	{"github.com/gofiber/contrib/v3/websocket", "Fiber WebSocket", "WebSockets"},
+	{"github.com/a-h/templ", "templ", "HTML templates"},
+	{"github.com/jackc/pgx/v5", "pgx", "PostgreSQL driver"},
+	{"github.com/pressly/goose/v3", "goose", "Migrations"},
 	{"github.com/redis/go-redis/v9", "go-redis", "Redis client"},
-	{"github.com/minio/minio-go/v7", "minio-go", "S3-compatible object storage client"},
+	{"github.com/minio/minio-go/v7", "minio-go", "Object storage client"},
 }
 
 // EngModulesOf resolves the named modules against the binary's build versions.
@@ -123,7 +123,7 @@ func EngModulesOf(versions map[string]string) []EngModule {
 func EngPersonasOf(ps []engine.Persona) []EngPersona {
 	out := make([]EngPersona, 0, len(ps))
 	for _, p := range ps {
-		v := EngPersona{Glyph: p.Glyph, Name: p.Name, Depth: "none", Variety: "best only", Blunder: "none", Setup: "scored"}
+		v := EngPersona{Glyph: p.Glyph, Name: p.Name, Depth: "full", Variety: "best only", Blunder: "none", Setup: "scored"}
 		if p.MaxDepth > 0 {
 			v.Depth = strconv.Itoa(p.MaxDepth)
 		}
@@ -173,26 +173,26 @@ func EngLiveOf(rt sysinfo.Runtime, games int64, rows map[string]int64,
 
 	v.Tiles = []EngTile{
 		{Value: count(int64(rt.Sockets)), Label: "Open sockets",
-			Hint: "One per open page. A player with two tabs counts twice."},
+			Hint: "One per open page. Two tabs count twice."},
 		{Value: count(int64(rt.Rooms)), Label: "Live rooms",
-			Hint: "Matches held in memory right now, waiting or in play."},
+			Hint: "Matches in memory, waiting or in play."},
 		{Value: count(games), Label: "Games archived",
-			Hint: "Every finished game, in PostgreSQL."},
+			Hint: "Finished games in PostgreSQL."},
 		{Value: lagValue(rt.MoveLag), Label: "Move lag",
-			Hint: "The server's own time to handle a move, as a moving average. The clocks give it back."},
+			Hint: "Average server time to process a move. The clocks credit it back."},
 		{Value: longDuration(rt.Uptime), Label: "Uptime",
-			Hint: "Since this process started. A deploy restarts it."},
+			Hint: "Since this process started."},
 	}
 
 	v.Runtime = []EngFact{
 		{Label: "Goroutines", Value: count(int64(rt.Goroutines))},
 		{Label: "CPUs in use", Value: strconv.Itoa(rt.GOMAXPROCS) + " of " + strconv.Itoa(rt.NumCPU),
-			Hint: "GOMAXPROCS of the CPUs the machine reports"},
+			Hint: "GOMAXPROCS of NumCPU"},
 		{Label: "Live heap", Value: bytes(int64(rt.HeapAlloc)),
 			Hint: count(int64(rt.HeapObjects)) + " objects"},
 		{Label: "Memory from the OS", Value: bytes(int64(rt.Sys))},
 		{Label: "Garbage collections", Value: count(int64(rt.NumGC)),
-			Hint: percent(rt.GCCPUFrac) + " of CPU time since boot"},
+			Hint: percent(rt.GCCPUFrac) + " of CPU since boot"},
 		{Label: "Last GC pause", Value: lastPause(rt)},
 	}
 
@@ -217,10 +217,10 @@ func engDataFacts(games int64, rows map[string]int64, pg db.Stats) []EngFact {
 	}
 	return []EngFact{
 		{Label: "Database size", Value: size},
-		{Label: "Games", Value: separated(games), Hint: "exact, counted as each game is archived"},
-		{Label: "Moves indexed", Value: est("moves"), Hint: "one row per ply, packed to 16 bits"},
-		{Label: "Unique positions", Value: est("positions"), Hint: "deduplicated by position hash"},
-		{Label: "Rooms", Value: est("rooms"), Hint: "one per match, with its score"},
+		{Label: "Games", Value: separated(games), Hint: "exact count"},
+		{Label: "Moves indexed", Value: est("moves"), Hint: "one per ply, 16 bits each"},
+		{Label: "Unique positions", Value: est("positions"), Hint: "deduplicated by hash"},
+		{Label: "Rooms", Value: est("rooms"), Hint: "one per match"},
 	}
 }
 
@@ -256,7 +256,7 @@ func serviceState(configured, reachable bool) (state, class string) {
 }
 
 func postgresService(s db.Stats) EngService {
-	v := EngService{Name: "PostgreSQL", Role: "Games archive and the move and position index"}
+	v := EngService{Name: "PostgreSQL", Role: "Game archive and position index"}
 	v.State, v.Class = serviceState(s.Configured, s.Reachable)
 	if s.Reachable {
 		v.Detail = shortDuration(s.Latency) + " ping"
@@ -265,7 +265,7 @@ func postgresService(s db.Stats) EngService {
 }
 
 func redisService(s cache.Stats) EngService {
-	v := EngService{Name: "Redis", Role: "Snapshots of live rooms, so games survive a deploy"}
+	v := EngService{Name: "Redis", Role: "Live room snapshots for deploys"}
 	v.State, v.Class = serviceState(s.Configured, s.Reachable)
 	if s.Reachable {
 		v.Detail = shortDuration(s.Latency) + " ping · " +
@@ -275,7 +275,7 @@ func redisService(s cache.Stats) EngService {
 }
 
 func objectService(s store.Stats) EngService {
-	v := EngService{Name: "Object storage", Role: "The PGN file of every finished game"}
+	v := EngService{Name: "Object storage", Role: "PGN files"}
 	v.State, v.Class = serviceState(s.Configured, s.Reachable)
 	if s.Reachable {
 		v.Detail = shortDuration(s.Latency) + " probe"

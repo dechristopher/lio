@@ -196,7 +196,7 @@ func engHero(m EngModel) templ.Component {
 			templ_7745c5c3_Var4 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, "<section class=\"card md:col-span-12\"><p class=\"eng-kicker\">Engineering</p><h1 class=\"eng-title\">Under the hood</h1><p class=\"prose mt-2 max-w-[46rem]\">How <span class=\"text-accent\">octad</span>.gg is built, and what this server is doing right now. The live numbers refresh every 10 seconds. Fair warning: this page is for nerds. Welcome, you are among friends.</p><ul class=\"eng-chips\" aria-label=\"Build\"><li><a href=\"https://github.com/dechristopher/lio\" title=\"Source on GitHub\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, "<section class=\"card md:col-span-12\"><p class=\"eng-kicker\">Engineering</p><h1 class=\"eng-title\">Under the hood</h1><p class=\"prose mt-2 max-w-[46rem]\">How <span class=\"text-accent\">octad</span>.gg is built and what its server is doing right now. The live numbers update every 10 seconds.</p><ul class=\"eng-chips\" aria-label=\"Build\"><li><a href=\"https://github.com/dechristopher/lio\" title=\"Source on GitHub\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -354,7 +354,7 @@ func engStack() templ.Component {
 			templ_7745c5c3_Var12 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 18, "<section class=\"card\"><h2 class=\"stat-title\">How it's built</h2><dl class=\"eng-stack\"><div><dt>Server</dt><dd>One Go process. <a href=\"https://gofiber.io\">Fiber</a>, on fasthttp, serves every page and every WebSocket.</dd></div><div><dt>Pages</dt><dd>Rendered on the server from typed <a href=\"https://templ.guide\">templ</a> components, with htmx for small swaps. There is no client-side framework.</dd></div><div><dt>Styles</dt><dd>Tailwind CSS v4, built by its standalone CLI. There is no Node in the build.</dd></div><div><dt>Scripts</dt><dd>Plain browser scripts, minified by esbuild and not bundled. Every asset URL carries a hash of its contents, so a file stays cached for a year and changes URL only when it changes.</dd></div><div><dt>Board</dt><dd><a href=\"https://github.com/dechristopher/octadground\">octadground</a>, built for this site and based on Chessground.</dd></div><div><dt>Rules</dt><dd>The <a href=\"https://github.com/dechristopher/octad\">octad library</a>: move generation, legality, check and mate, and <a href=\"https://github.com/dechristopher/octad/blob/master/doc/OFEN.md\">OFEN</a>, the 4×4 cousin of FEN.</dd></div><div><dt>Realtime</dt><dd>Each page holds one WebSocket. Inside the process, an event bus and one channel per room send each move to both players and every spectator.</dd></div><div><dt>Rooms</dt><dd>Each match is a state machine with a clock on the server. That clock is the one that counts, and it corrects for the server's own processing lag.</dd></div><div><dt>Deploys</dt><dd>Live rooms are saved to Redis. Sockets close with code 1012 (service restart), every page reconnects to the new process, and the new process restores the rooms. A game in progress keeps going.</dd></div><div><dt>Archive</dt><dd>PostgreSQL keeps every finished game, one row per ply, and an index of positions. sqlc generates the queries and goose runs the migrations at boot. The PGN of each game also goes to object storage.</dd></div><div><dt>Ratings</dt><dd>Glicko-2, one rating per time control.</dd></div><div><dt>Build</dt><dd>One multi-stage Docker image. It fetches every frontend asset at a pinned version and builds it in the image. Renovate keeps the pins current.</dd></div></dl></section>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 18, "<section class=\"card\"><h2 class=\"stat-title\">How it's built</h2><dl class=\"eng-stack\"><div><dt>Server</dt><dd>One Go process. <a href=\"https://gofiber.io\">Fiber</a> on fasthttp serves the pages and the WebSockets.</dd></div><div><dt>Pages</dt><dd><a href=\"https://templ.guide\">templ</a> components rendered on the server, with htmx for the few partial updates.</dd></div><div><dt>Styles</dt><dd>Tailwind CSS v4, compiled by its standalone CLI, so the build needs no Node.</dd></div><div><dt>Scripts</dt><dd>Plain browser scripts minified by esbuild. Asset URLs include a content hash, so browsers cache each file for a year and fetch it again only after it changes.</dd></div><div><dt>Board</dt><dd><a href=\"https://github.com/dechristopher/octadground\">octadground</a>, adapted from Chessground.</dd></div><div><dt>Rules</dt><dd>The <a href=\"https://github.com/dechristopher/octad\">octad library</a> handles move generation, legality, and <a href=\"https://github.com/dechristopher/octad/blob/master/doc/OFEN.md\">OFEN</a>, the 4×4 version of FEN.</dd></div><div><dt>Realtime</dt><dd>Each page holds one WebSocket. An in-process event bus sends every move to both players and all spectators.</dd></div><div><dt>Rooms</dt><dd>Each match is a state machine with a server-side clock that corrects for the server's own processing lag.</dd></div><div><dt>Deploys</dt><dd>Live rooms are saved to Redis. On a restart the sockets close with code 1012 (service restart), pages reconnect, and the new process restores each game where it left off.</dd></div><div><dt>Archive</dt><dd>PostgreSQL holds every finished game, with one row per ply and a deduplicated position index. Queries come from sqlc, and goose runs migrations at boot. Each game's PGN also goes to object storage.</dd></div><div><dt>Ratings</dt><dd>Glicko-2, one rating per time control.</dd></div><div><dt>Build</dt><dd>A multi-stage Docker build compiles every frontend asset from pinned versions, and Renovate keeps the pins current.</dd></div></dl></section>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -385,7 +385,7 @@ func engMove() templ.Component {
 			templ_7745c5c3_Var13 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 19, "<section class=\"card\"><h2 class=\"stat-title\">Life of a move</h2><ol class=\"eng-steps\"><li>You drop a piece. The board reports the move as its two squares (<code>c1c2</code>), and the page sends it on its WebSocket.</li><li>The room checks the move with the octad library. An illegal move stops here.</li><li>The clock flips on the server and charges the time it measured, less its own processing lag.</li><li>Both players and every spectator get the new position in the same broadcast.</li><li>Against the computer, the engine gets the position and the game's history, with a time budget taken from the bot's own clock.</li><li>When the game ends, one transaction writes the game and its plies to PostgreSQL. The PGN goes to object storage, and a rated game updates both ratings.</li></ol></section>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 19, "<section class=\"card\"><h2 class=\"stat-title\">Life of a move</h2><ol class=\"eng-steps\"><li>You drop a piece, and the page sends its two squares (<code>c1c2</code>) over the WebSocket.</li><li>The room validates the move with the octad library.</li><li>The server's clock flips and charges the measured time, minus its own processing lag.</li><li>Both players and all spectators get the new position in one broadcast.</li><li>Against a bot, the engine searches the position and the game history within a time budget taken from the bot's clock.</li><li>When the game ends, one transaction writes the game and its plies to PostgreSQL, the PGN goes to object storage, and a rated game updates both ratings.</li></ol></section>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -416,7 +416,7 @@ func engEngine(m EngModel) templ.Component {
 			templ_7745c5c3_Var14 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "<section class=\"card\"><h2 class=\"stat-title\">The engine</h2><p class=\"prose mt-2\">Parallel alpha-beta minimax: each move at the root searches in its own goroutine. Iterative deepening keeps the best move of the last full depth when the time budget runs out, so a bot short of time moves faster instead of losing on time. The search also sees repetitions coming, so a winning bot does not shuffle into a draw.</p><p class=\"prose mt-2\">The five bots are the same engine with handicaps.</p><div class=\"eng-table-wrap\"><table class=\"eng-table\"><thead><tr><th scope=\"col\">Bot</th><th scope=\"col\">Depth</th><th scope=\"col\">Picks</th><th scope=\"col\">Blunders</th><th scope=\"col\">Setup</th></tr></thead> <tbody>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "<section class=\"card\"><h2 class=\"stat-title\">The engine</h2><p class=\"prose mt-2\">Parallel alpha-beta minimax, with one goroutine per root move. When time runs out, iterative deepening returns the best move from the last completed depth, so a bot low on time plays faster and shallower. The search tracks repeated positions, which keeps a winning bot from drifting into a threefold draw.</p><p class=\"prose mt-2\">The five bots run the same engine with different handicaps.</p><div class=\"eng-table-wrap\"><table class=\"eng-table\"><thead><tr><th scope=\"col\">Bot</th><th scope=\"col\">Depth</th><th scope=\"col\">Picks</th><th scope=\"col\">Blunders</th><th scope=\"col\">Setup</th></tr></thead> <tbody>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -428,7 +428,7 @@ func engEngine(m EngModel) templ.Component {
 			var templ_7745c5c3_Var15 string
 			templ_7745c5c3_Var15, templ_7745c5c3_Err = templ.JoinStringErrs(p.Glyph)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 178, Col: 77}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 177, Col: 77}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var15))
 			if templ_7745c5c3_Err != nil {
@@ -441,7 +441,7 @@ func engEngine(m EngModel) templ.Component {
 			var templ_7745c5c3_Var16 string
 			templ_7745c5c3_Var16, templ_7745c5c3_Err = templ.JoinStringErrs(p.Name)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 178, Col: 95}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 177, Col: 95}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var16))
 			if templ_7745c5c3_Err != nil {
@@ -454,7 +454,7 @@ func engEngine(m EngModel) templ.Component {
 			var templ_7745c5c3_Var17 string
 			templ_7745c5c3_Var17, templ_7745c5c3_Err = templ.JoinStringErrs(p.Depth)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 179, Col: 20}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 178, Col: 20}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var17))
 			if templ_7745c5c3_Err != nil {
@@ -467,7 +467,7 @@ func engEngine(m EngModel) templ.Component {
 			var templ_7745c5c3_Var18 string
 			templ_7745c5c3_Var18, templ_7745c5c3_Err = templ.JoinStringErrs(p.Variety)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 180, Col: 22}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 179, Col: 22}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var18))
 			if templ_7745c5c3_Err != nil {
@@ -480,7 +480,7 @@ func engEngine(m EngModel) templ.Component {
 			var templ_7745c5c3_Var19 string
 			templ_7745c5c3_Var19, templ_7745c5c3_Err = templ.JoinStringErrs(p.Blunder)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 181, Col: 22}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 180, Col: 22}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var19))
 			if templ_7745c5c3_Err != nil {
@@ -493,7 +493,7 @@ func engEngine(m EngModel) templ.Component {
 			var templ_7745c5c3_Var20 string
 			templ_7745c5c3_Var20, templ_7745c5c3_Err = templ.JoinStringErrs(p.Setup)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 182, Col: 20}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 181, Col: 20}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var20))
 			if templ_7745c5c3_Err != nil {
@@ -504,7 +504,7 @@ func engEngine(m EngModel) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 28, "</tbody></table></div><p class=\"eng-note\">Depth is how many plies ahead a bot may look. Picks is how many of the best moves it chooses among. A blunder is a random legal move instead. Setup is the secret pre-game arrangement: random, or chosen by the engine.</p></section>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 28, "</tbody></table></div><p class=\"eng-note\">Depth caps how many plies a bot searches. Picks is how many of the top moves it chooses from, and blunders is the chance it plays a random legal move instead. Setup is random or chosen by the engine.</p></section>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -604,7 +604,7 @@ func engData(l EngLive, oob bool) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 34, "<p class=\"eng-note\">Row counts with ≈ are the database's own estimates. Exact counts of these tables are full scans, and this page refreshes.</p></section>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 34, "<p class=\"eng-note\">≈ marks PostgreSQL's own row estimates. Exact counts would need full table scans.</p></section>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -645,7 +645,7 @@ func engFacts(fs []EngFact) templ.Component {
 			var templ_7745c5c3_Var24 string
 			templ_7745c5c3_Var24, templ_7745c5c3_Err = templ.JoinStringErrs(f.Label)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 218, Col: 14}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 216, Col: 14}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var24))
 			if templ_7745c5c3_Err != nil {
@@ -663,7 +663,7 @@ func engFacts(fs []EngFact) templ.Component {
 				var templ_7745c5c3_Var25 string
 				templ_7745c5c3_Var25, templ_7745c5c3_Err = templ.JoinStringErrs(f.Hint)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 220, Col: 42}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 218, Col: 42}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var25))
 				if templ_7745c5c3_Err != nil {
@@ -681,7 +681,7 @@ func engFacts(fs []EngFact) templ.Component {
 			var templ_7745c5c3_Var26 string
 			templ_7745c5c3_Var26, templ_7745c5c3_Err = templ.JoinStringErrs(f.Value)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 223, Col: 17}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 221, Col: 17}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var26))
 			if templ_7745c5c3_Err != nil {
@@ -751,7 +751,7 @@ func engServices(l EngLive, oob bool) templ.Component {
 			var templ_7745c5c3_Var28 string
 			templ_7745c5c3_Var28, templ_7745c5c3_Err = templ.JoinStringErrs(s.Name)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 238, Col: 14}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 236, Col: 14}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var28))
 			if templ_7745c5c3_Err != nil {
@@ -764,7 +764,7 @@ func engServices(l EngLive, oob bool) templ.Component {
 			var templ_7745c5c3_Var29 string
 			templ_7745c5c3_Var29, templ_7745c5c3_Err = templ.JoinStringErrs(s.Role)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 239, Col: 45}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 237, Col: 45}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var29))
 			if templ_7745c5c3_Err != nil {
@@ -799,7 +799,7 @@ func engServices(l EngLive, oob bool) templ.Component {
 			var templ_7745c5c3_Var32 string
 			templ_7745c5c3_Var32, templ_7745c5c3_Err = templ.JoinStringErrs(s.State)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 242, Col: 52}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 240, Col: 52}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var32))
 			if templ_7745c5c3_Err != nil {
@@ -817,7 +817,7 @@ func engServices(l EngLive, oob bool) templ.Component {
 				var templ_7745c5c3_Var33 string
 				templ_7745c5c3_Var33, templ_7745c5c3_Err = templ.JoinStringErrs(s.Detail)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 244, Col: 50}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 242, Col: 50}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var33))
 				if templ_7745c5c3_Err != nil {
@@ -884,7 +884,7 @@ func engModules(m EngModel) templ.Component {
 			var templ_7745c5c3_Var35 templ.SafeURL
 			templ_7745c5c3_Var35, templ_7745c5c3_Err = templ.JoinURLErrs(templ.SafeURL(mod.URL))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 262, Col: 38}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 260, Col: 38}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var35))
 			if templ_7745c5c3_Err != nil {
@@ -897,7 +897,7 @@ func engModules(m EngModel) templ.Component {
 			var templ_7745c5c3_Var36 string
 			templ_7745c5c3_Var36, templ_7745c5c3_Err = templ.JoinStringErrs(mod.Name)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 262, Col: 51}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 260, Col: 51}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var36))
 			if templ_7745c5c3_Err != nil {
@@ -910,7 +910,7 @@ func engModules(m EngModel) templ.Component {
 			var templ_7745c5c3_Var37 string
 			templ_7745c5c3_Var37, templ_7745c5c3_Err = templ.JoinStringErrs(mod.Role)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 263, Col: 46}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 261, Col: 46}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var37))
 			if templ_7745c5c3_Err != nil {
@@ -923,7 +923,7 @@ func engModules(m EngModel) templ.Component {
 			var templ_7745c5c3_Var38 string
 			templ_7745c5c3_Var38, templ_7745c5c3_Err = templ.JoinStringErrs(mod.Version)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 265, Col: 51}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `view/eng.templ`, Line: 263, Col: 51}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var38))
 			if templ_7745c5c3_Err != nil {

@@ -51,8 +51,8 @@ templ engHero(m EngModel) {
 		<p class="eng-kicker">Engineering</p>
 		<h1 class="eng-title">Under the hood</h1>
 		<p class="prose mt-2 max-w-[46rem]">
-			How <span class="text-accent">octad</span>.gg is built, and what this server is doing right now.
-			The live numbers refresh every 10 seconds. Fair warning: this page is for nerds. Welcome, you are among friends.
+			How <span class="text-accent">octad</span>.gg is built and what its server is doing right now.
+			The live numbers update every 10 seconds.
 		</p>
 		<ul class="eng-chips" aria-label="Build">
 			<li><a href="https://github.com/dechristopher/lio" title="Source on GitHub">{ m.Version }</a></li>
@@ -83,43 +83,43 @@ templ engStack() {
 		<dl class="eng-stack">
 			<div>
 				<dt>Server</dt>
-				<dd>One Go process. <a href="https://gofiber.io">Fiber</a>, on fasthttp, serves every page and every WebSocket.</dd>
+				<dd>One Go process. <a href="https://gofiber.io">Fiber</a> on fasthttp serves the pages and the WebSockets.</dd>
 			</div>
 			<div>
 				<dt>Pages</dt>
-				<dd>Rendered on the server from typed <a href="https://templ.guide">templ</a> components, with htmx for small swaps. There is no client-side framework.</dd>
+				<dd><a href="https://templ.guide">templ</a> components rendered on the server, with htmx for the few partial updates.</dd>
 			</div>
 			<div>
 				<dt>Styles</dt>
-				<dd>Tailwind CSS v4, built by its standalone CLI. There is no Node in the build.</dd>
+				<dd>Tailwind CSS v4, compiled by its standalone CLI, so the build needs no Node.</dd>
 			</div>
 			<div>
 				<dt>Scripts</dt>
-				<dd>Plain browser scripts, minified by esbuild and not bundled. Every asset URL carries a hash of its contents, so a file stays cached for a year and changes URL only when it changes.</dd>
+				<dd>Plain browser scripts minified by esbuild. Asset URLs include a content hash, so browsers cache each file for a year and fetch it again only after it changes.</dd>
 			</div>
 			<div>
 				<dt>Board</dt>
-				<dd><a href="https://github.com/dechristopher/octadground">octadground</a>, built for this site and based on Chessground.</dd>
+				<dd><a href="https://github.com/dechristopher/octadground">octadground</a>, adapted from Chessground.</dd>
 			</div>
 			<div>
 				<dt>Rules</dt>
-				<dd>The <a href="https://github.com/dechristopher/octad">octad library</a>: move generation, legality, check and mate, and <a href="https://github.com/dechristopher/octad/blob/master/doc/OFEN.md">OFEN</a>, the 4×4 cousin of FEN.</dd>
+				<dd>The <a href="https://github.com/dechristopher/octad">octad library</a> handles move generation, legality, and <a href="https://github.com/dechristopher/octad/blob/master/doc/OFEN.md">OFEN</a>, the 4×4 version of FEN.</dd>
 			</div>
 			<div>
 				<dt>Realtime</dt>
-				<dd>Each page holds one WebSocket. Inside the process, an event bus and one channel per room send each move to both players and every spectator.</dd>
+				<dd>Each page holds one WebSocket. An in-process event bus sends every move to both players and all spectators.</dd>
 			</div>
 			<div>
 				<dt>Rooms</dt>
-				<dd>Each match is a state machine with a clock on the server. That clock is the one that counts, and it corrects for the server's own processing lag.</dd>
+				<dd>Each match is a state machine with a server-side clock that corrects for the server's own processing lag.</dd>
 			</div>
 			<div>
 				<dt>Deploys</dt>
-				<dd>Live rooms are saved to Redis. Sockets close with code 1012 (service restart), every page reconnects to the new process, and the new process restores the rooms. A game in progress keeps going.</dd>
+				<dd>Live rooms are saved to Redis. On a restart the sockets close with code 1012 (service restart), pages reconnect, and the new process restores each game where it left off.</dd>
 			</div>
 			<div>
 				<dt>Archive</dt>
-				<dd>PostgreSQL keeps every finished game, one row per ply, and an index of positions. sqlc generates the queries and goose runs the migrations at boot. The PGN of each game also goes to object storage.</dd>
+				<dd>PostgreSQL holds every finished game, with one row per ply and a deduplicated position index. Queries come from sqlc, and goose runs migrations at boot. Each game's PGN also goes to object storage.</dd>
 			</div>
 			<div>
 				<dt>Ratings</dt>
@@ -127,7 +127,7 @@ templ engStack() {
 			</div>
 			<div>
 				<dt>Build</dt>
-				<dd>One multi-stage Docker image. It fetches every frontend asset at a pinned version and builds it in the image. Renovate keeps the pins current.</dd>
+				<dd>A multi-stage Docker build compiles every frontend asset from pinned versions, and Renovate keeps the pins current.</dd>
 			</div>
 		</dl>
 	</section>
@@ -139,12 +139,12 @@ templ engMove() {
 	<section class="card">
 		<h2 class="stat-title">Life of a move</h2>
 		<ol class="eng-steps">
-			<li>You drop a piece. The board reports the move as its two squares (<code>c1c2</code>), and the page sends it on its WebSocket.</li>
-			<li>The room checks the move with the octad library. An illegal move stops here.</li>
-			<li>The clock flips on the server and charges the time it measured, less its own processing lag.</li>
-			<li>Both players and every spectator get the new position in the same broadcast.</li>
-			<li>Against the computer, the engine gets the position and the game's history, with a time budget taken from the bot's own clock.</li>
-			<li>When the game ends, one transaction writes the game and its plies to PostgreSQL. The PGN goes to object storage, and a rated game updates both ratings.</li>
+			<li>You drop a piece, and the page sends its two squares (<code>c1c2</code>) over the WebSocket.</li>
+			<li>The room validates the move with the octad library.</li>
+			<li>The server's clock flips and charges the measured time, minus its own processing lag.</li>
+			<li>Both players and all spectators get the new position in one broadcast.</li>
+			<li>Against a bot, the engine searches the position and the game history within a time budget taken from the bot's clock.</li>
+			<li>When the game ends, one transaction writes the game and its plies to PostgreSQL, the PGN goes to object storage, and a rated game updates both ratings.</li>
 		</ol>
 	</section>
 }
@@ -155,12 +155,11 @@ templ engEngine(m EngModel) {
 	<section class="card">
 		<h2 class="stat-title">The engine</h2>
 		<p class="prose mt-2">
-			Parallel alpha-beta minimax: each move at the root searches in its own goroutine. Iterative deepening keeps
-			the best move of the last full depth when the time budget runs out, so a bot short of time moves faster
-			instead of losing on time. The search also sees repetitions coming, so a winning bot does not shuffle into
-			a draw.
+			Parallel alpha-beta minimax, with one goroutine per root move. When time runs out, iterative deepening
+			returns the best move from the last completed depth, so a bot low on time plays faster and shallower.
+			The search tracks repeated positions, which keeps a winning bot from drifting into a threefold draw.
 		</p>
-		<p class="prose mt-2">The five bots are the same engine with handicaps.</p>
+		<p class="prose mt-2">The five bots run the same engine with different handicaps.</p>
 		<div class="eng-table-wrap">
 			<table class="eng-table">
 				<thead>
@@ -186,9 +185,8 @@ templ engEngine(m EngModel) {
 			</table>
 		</div>
 		<p class="eng-note">
-			Depth is how many plies ahead a bot may look. Picks is how many of the best moves it chooses
-			among. A blunder is a random legal move instead. Setup is the secret pre-game arrangement: random, or
-			chosen by the engine.
+			Depth caps how many plies a bot searches. Picks is how many of the top moves it chooses from, and
+			blunders is the chance it plays a random legal move instead. Setup is random or chosen by the engine.
 		</p>
 	</section>
 }
@@ -206,7 +204,7 @@ templ engData(l EngLive, oob bool) {
 	<section id="engData" class="card" { engOOB(oob)... }>
 		@cardHead("The archive", "")
 		@engFacts(l.Data)
-		<p class="eng-note">Row counts with ≈ are the database's own estimates. Exact counts of these tables are full scans, and this page refreshes.</p>
+		<p class="eng-note">≈ marks PostgreSQL's own row estimates. Exact counts would need full table scans.</p>
 	</section>
 }
 

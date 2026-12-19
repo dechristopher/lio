@@ -122,8 +122,8 @@ func TestEngPersonasFromEngine(t *testing.T) {
 		if row.Name != p.Name {
 			t.Errorf("row %d = %q, want %q", i, row.Name, p.Name)
 		}
-		if p.MaxDepth == 0 && row.Depth != "none" {
-			t.Errorf("%s depth = %q, want none for an uncapped search", p.Name, row.Depth)
+		if p.MaxDepth == 0 && row.Depth != "full" {
+			t.Errorf("%s depth = %q, want full for an uncapped search", p.Name, row.Depth)
 		}
 		if p.BlunderRate == 0 && row.Blunder != "none" {
 			t.Errorf("%s blunders = %q, want none", p.Name, row.Blunder)
