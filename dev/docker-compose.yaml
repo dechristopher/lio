@@ -17,7 +17,11 @@ name: lio-dev
 
 services:
   postgres:
-    image: postgres:18-alpine
+    # Pinned to 17 to match deploy/docker-compose.yaml (58e08c43). The 18 images
+    # cannot open a 17 data directory, and they expect the volume at
+    # /var/lib/postgresql rather than .../data, so a major bump here needs a
+    # pg_upgrade (or `dev/dev.sh reset-db`) and a mount change at the same time.
+    image: postgres:17-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: lio
