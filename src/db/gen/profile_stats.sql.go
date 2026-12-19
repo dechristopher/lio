@@ -141,66 +141,6 @@ func (q *Queries) ProfileColorSplit(ctx context.Context, whiteUserID *int64) ([]
 	return items, nil
 }
 
-const profileEndings = `-- name: ProfileEndings :many
-WITH mine AS (
-    SELECT reason,
-           (CASE WHEN outcome = '1/2-1/2' THEN 0.5
-                 WHEN outcome = (CASE WHEN white_user_id IS NOT DISTINCT FROM $1
-                                          THEN '1-0' ELSE '0-1' END) THEN 1
-                 ELSE 0 END) AS score
-    FROM games
-    WHERE white_user_id = $1
-       OR black_user_id = $1
-)
-SELECT reason,
-       count(*)                            AS games,
-       count(*) FILTER (WHERE score = 1)   AS wins,
-       count(*) FILTER (WHERE score = 0.5) AS draws,
-       count(*) FILTER (WHERE score = 0)   AS losses
-FROM mine
-GROUP BY reason
-ORDER BY count(*) DESC, reason
-`
-
-type ProfileEndingsRow struct {
-	Reason string
-	Games  int64
-	Wins   int64
-	Draws  int64
-	Losses int64
-}
-
-// How the account's games finish, by the DB-canonical method token
-// (games.reason: checkmate / resignation / time / stalemate / insufficient /
-// repetition / moverule / agreement). Split by result, because "you win by
-// checkmate and lose on time" is the actionable sentence — a bare frequency
-// count is not. Busiest first; the display layer names the tokens.
-func (q *Queries) ProfileEndings(ctx context.Context, whiteUserID *int64) ([]ProfileEndingsRow, error) {
-	rows, err := q.db.Query(ctx, profileEndings, whiteUserID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ProfileEndingsRow
-	for rows.Next() {
-		var i ProfileEndingsRow
-		if err := rows.Scan(
-			&i.Reason,
-			&i.Games,
-			&i.Wins,
-			&i.Draws,
-			&i.Losses,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const profileFormations = `-- name: ProfileFormations :many
 WITH mine AS (
     SELECT starting_ofen,
@@ -254,68 +194,6 @@ func (q *Queries) ProfileFormations(ctx context.Context, whiteUserID *int64) ([]
 		if err := rows.Scan(
 			&i.StartingOfen,
 			&i.AsWhite,
-			&i.Games,
-			&i.Wins,
-			&i.Draws,
-			&i.Losses,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const profileLengths = `-- name: ProfileLengths :many
-WITH mine AS (
-    SELECT (octet_length(moves) / 2)::int AS plies,
-           (CASE WHEN outcome = '1/2-1/2' THEN 0.5
-                 WHEN outcome = (CASE WHEN white_user_id IS NOT DISTINCT FROM $1
-                                          THEN '1-0' ELSE '0-1' END) THEN 1
-                 ELSE 0 END) AS score
-    FROM games
-    WHERE (white_user_id = $1 OR black_user_id = $1)
-      AND octet_length(moves) > 0
-)
-SELECT plies,
-       count(*)                            AS games,
-       count(*) FILTER (WHERE score = 1)   AS wins,
-       count(*) FILTER (WHERE score = 0.5) AS draws,
-       count(*) FILTER (WHERE score = 0)   AS losses
-FROM mine
-GROUP BY plies
-ORDER BY plies
-`
-
-type ProfileLengthsRow struct {
-	Plies  int32
-	Games  int64
-	Wins   int64
-	Draws  int64
-	Losses int64
-}
-
-// Game length in plies, with the account's result at each length. moves is the
-// packed move blob — db.BuildPlies writes exactly 2 bytes per ply — so the ply
-// count comes straight off the row with no join to the moves table.
-//
-// Grouped by exact ply count rather than a fixed bucket width: octad games are
-// short, so this is a few dozen rows at most, and it leaves the bucketing to the
-// view instead of freezing it into the schema.
-func (q *Queries) ProfileLengths(ctx context.Context, whiteUserID *int64) ([]ProfileLengthsRow, error) {
-	rows, err := q.db.Query(ctx, profileLengths, whiteUserID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ProfileLengthsRow
-	for rows.Next() {
-		var i ProfileLengthsRow
-		if err := rows.Scan(
-			&i.Plies,
 			&i.Games,
 			&i.Wins,
 			&i.Draws,

@@ -59,7 +59,6 @@ type ProfileModel struct {
 	Ratings  []RatingView
 	Total    RecordView
 	Lifetime LifetimeView
-	Variants []VariantRecordView
 	Bots     []BotRecordView
 	Games    []ProfileGameView
 
@@ -70,22 +69,23 @@ type ProfileModel struct {
 	Charts    []RatingChartView
 	HasCharts bool
 
-	// Core record analytics (Phase 3). Form is derived from Games rather than
-	// queried, so it is always consistent with the list rendered below it.
+	// Matches is the recent-games list folded into one row per match. It is
+	// derived from Games rather than queried, so it can never disagree with
+	// them.
+	Matches []MatchView
+
+	// The record card: the seat split and the streaks beside the total.
 	Colors  []ColorSplitView
-	Endings []EndingView
-	Lengths LengthsView
-	// Formations is the octad-specific section (Phase 4): deploy choices, what
-	// they face, and per-matchup performance.
+	Streaks StreakView
+	// Formations is the octad-specific card: the setups this account chooses
+	// and how each one scores, plus its best and worst matchup.
 	Formations FormationsView
 
-	// Activity & social (Phase 5). BotLadder is derived from Bots rather than
-	// queried, so it can render rungs the account has never played.
+	// Activity & social. BotLadder is derived from Bots rather than queried, so
+	// it can render rungs the account has never played.
 	Activity  ActivityView
 	Opponents []OpponentView
 	BotLadder []BotRungView
-	Form      []FormGroup
-	Streaks   StreakView
 
 	// H2H is the viewer's own record against this account, shown only when the
 	// viewer is logged in, is not this account, and the two have actually met.
@@ -312,29 +312,22 @@ type RecordView struct {
 	Wins   string
 	Draws  string
 	Losses string
-	// Score reads "12½" — the same half-point notation the match scoreboard
-	// uses, so a player sees one vocabulary across the site.
-	Score string
+	// WinPct / DrawPct / LossPct are each result's share of games ("47%"),
+	// split by largest remainder so the three always total exactly 100.
+	WinPct  string
+	DrawPct string
+	LossPct string
+	// ScorePct is the points share: wins plus half the draws, over games
+	// ("55%"). It is the one figure the page compares records by, everywhere.
+	// The old page reported the same quantity as "0.55" in some cards and
+	// "55%" in others; one vocabulary is the point of having one figure.
+	ScorePct string
 	// Empty marks a tally with no games behind it, so the section can show a
 	// placeholder instead of a row of zeroes. Carried as a field rather than
 	// re-derived by string-comparing Games against "0" in the template.
 	Empty bool
-	// Bar is the same tally as a proportional mark. Every record row draws one,
-	// which is what lets the Record card fill a wide card with something worth
-	// reading rather than stranding a label a screen from its numbers.
+	// Bar is the same tally as a proportional mark.
 	Bar WDLBar
-	// Rate is the average scoring rate ("0.65") with its tint — the same figure
-	// and the same vocabulary the social sections use, so one page does not
-	// report the same quantity two different ways.
-	Rate      string
-	RateClass string
-}
-
-// VariantRecordView is a RecordView for one time control.
-type VariantRecordView struct {
-	Name  string
-	Group string
-	RecordView
 }
 
 // BotRecordView is a RecordView against one bot persona, already resolved to
@@ -349,11 +342,15 @@ type BotRecordView struct {
 	Bar WDLBar
 }
 
-// ProfileGameView is one row of the recent-games list.
+// ProfileGameView is one archived game, the input the recent-matches list is
+// folded from.
 type ProfileGameView struct {
-	// RoomID groups games into matches for the recent-form strip. Empty for a
-	// room-less backfilled game, which then stands alone.
-	RoomID  string
+	// RoomID groups games into matches. Empty for a room-less backfilled game,
+	// which then stands alone.
+	RoomID string
+	// Index is the game's ordinal inside its room (1-based), 0 when room-less.
+	// It names a pip inside a match row ("Game 3: won by checkmate").
+	Index   int
 	URL     string // archive permalink
 	When    string // "2 days ago"
 	Variant string // "½ + 1 blitz"
@@ -378,6 +375,10 @@ type ProfileGameView struct {
 	Ending     string
 	Delta      string
 	DeltaClass string
+	// Change is the raw rating change Delta renders, nil when the game was not
+	// rated. A match row sums it across its games, which a formatted string
+	// cannot do.
+	Change *int
 	// OppGlyph is the bot persona's piece glyph, kept out of Opponent so the
 	// template can wrap it: these glyphs come from a fallback font whose
 	// baseline sits low, and correcting that needs an element to hang the rule
@@ -435,18 +436,22 @@ type TitleOptionView struct {
 
 // NewRecordView renders a db.Record for display.
 func NewRecordView(r db.Record) RecordView {
-	return RecordView{
-		Games:  strconv.FormatInt(r.Games, 10),
-		Wins:   strconv.FormatInt(r.Wins, 10),
-		Draws:  strconv.FormatInt(r.Draws, 10),
-		Losses: strconv.FormatInt(r.Losses, 10),
-		Score:  FormatPoints(r.Points()),
-		Empty:  r.Games == 0,
-		Bar:    NewWDLBar(r),
-
-		Rate:      ScoreRate(r),
-		RateClass: RateClass(r),
+	v := RecordView{
+		Games:    commas(r.Games),
+		Wins:     commas(r.Wins),
+		Draws:    commas(r.Draws),
+		Losses:   commas(r.Losses),
+		ScorePct: scorePercent(r),
+		Empty:    r.Games == 0,
+		Bar:      NewWDLBar(r),
 	}
+	if r.Games > 0 {
+		w, d, l := sharePercents(r)
+		v.WinPct = strconv.Itoa(w) + "%"
+		v.DrawPct = strconv.Itoa(d) + "%"
+		v.LossPct = strconv.Itoa(l) + "%"
+	}
+	return v
 }
 
 // FormatPoints renders a half-point score the way the scoreboard does: "12",
@@ -655,4 +660,15 @@ func profileCopy(ctx context.Context, m ProfileModel, own, other string) string 
 		return own
 	}
 	return strings.ReplaceAll(other, "{name}", m.Username)
+}
+
+// chartActive reports whether a category's curve is the one the page opens on,
+// so its rating tile renders pressed in the same response.
+func chartActive(m ProfileModel, category string) bool {
+	for _, c := range m.Charts {
+		if c.Category == category {
+			return c.Active
+		}
+	}
+	return false
 }

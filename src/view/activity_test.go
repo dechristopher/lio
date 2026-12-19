@@ -90,17 +90,17 @@ func TestBotLadderShowsEveryRung(t *testing.T) {
 	if ladder[0].Name != "Pawn" {
 		t.Errorf("ladder starts at %q, want the weakest persona first", ladder[0].Name)
 	}
-	if !ladder[0].Played || !ladder[0].Beaten || ladder[0].Score != "0.75" {
+	if !ladder[0].Played || !ladder[0].Beaten || ladder[0].ScorePct != "75%" {
 		t.Errorf("played rung = played:%v beaten:%v score:%q",
-			ladder[0].Played, ladder[0].Beaten, ladder[0].Score)
+			ladder[0].Played, ladder[0].Beaten, ladder[0].ScorePct)
 	}
 	// every other rung is unplayed but still present
 	for _, r := range ladder[1:] {
 		if r.Played || r.Beaten {
 			t.Errorf("rung %q reported as played", r.Name)
 		}
-		if r.Score != "" {
-			t.Errorf("unplayed rung %q claims %q", r.Name, r.Score)
+		if r.ScorePct != "" {
+			t.Errorf("unplayed rung %q claims %q", r.Name, r.ScorePct)
 		}
 	}
 }
@@ -123,12 +123,49 @@ func TestBotLadderBeatenNeedsAWin(t *testing.T) {
 	if queen.Beaten {
 		t.Error("no wins is not beaten")
 	}
-	// half a point from six games, as a rate rather than a percentage
-	if queen.Score != "0.08" {
-		t.Errorf("score = %q, want 0.08 (one draw of six)", queen.Score)
+	// half a point from six games
+	if queen.ScorePct != "8%" {
+		t.Errorf("score = %q, want 8%% (one draw of six)", queen.ScorePct)
 	}
-	if queen.Class != "loss" {
-		t.Errorf("class = %q, want loss for a rate below even", queen.Class)
+}
+
+// TestNextRung locks the ladder's call to action: the weakest persona not yet
+// beaten, which is not the same as the weakest one not yet played. A rung
+// played and lost is still the next step.
+func TestNextRung(t *testing.T) {
+	ladder := NewBotLadder([]BotRecordView{
+		{Persona: "Pawn", Bar: NewWDLBar(db.Record{Games: 2, Wins: 1, Losses: 1})},
+		{Persona: "Knight", Bar: NewWDLBar(db.Record{Games: 3, Losses: 3})},
+	})
+	next, ok := NextRung(ladder)
+	if !ok || next.Name != "Knight" {
+		t.Errorf("next = %q (%v), want Knight: played, never beaten", next.Name, ok)
+	}
+	if next.Key == "" {
+		t.Error("the next rung must carry the persona key the play button posts")
+	}
+	if n := BeatenCount(ladder); n != 1 {
+		t.Errorf("beaten = %d, want 1", n)
+	}
+
+	var all []BotRecordView
+	for _, r := range ladder {
+		all = append(all, BotRecordView{Persona: r.Name, Bar: NewWDLBar(db.Record{Games: 1, Wins: 1})})
+	}
+	if _, ok := NextRung(NewBotLadder(all)); ok {
+		t.Error("a ladder beaten end to end has no next rung")
+	}
+}
+
+// TestLadderPlayed decides between the ladder and its one-line empty state.
+func TestLadderPlayed(t *testing.T) {
+	if LadderPlayed(NewBotLadder(nil)) {
+		t.Error("an account that never met a bot has not played the ladder")
+	}
+	if !LadderPlayed(NewBotLadder([]BotRecordView{
+		{Persona: "Rook", Bar: NewWDLBar(db.Record{Games: 1, Losses: 1})},
+	})) {
+		t.Error("one lost game is enough to show the ladder")
 	}
 }
 
@@ -155,82 +192,4 @@ func dateOfLabel(label string) string {
 		}
 	}
 	return ""
-}
-
-// TestScoreRateAndClass locks the figure the social sections report: points per
-// game as a decimal, tinted by which side of even it lands. A percentage would
-// invite reading it as a win *rate*, which counts draws as losses.
-func TestScoreRateAndClass(t *testing.T) {
-	cases := []struct {
-		r          db.Record
-		rate, tint string
-	}{
-		{db.Record{Games: 4, Wins: 3, Losses: 1}, "0.75", "win"},
-		{db.Record{Games: 4, Wins: 1, Losses: 3}, "0.25", "loss"},
-		{db.Record{Games: 4, Wins: 2, Losses: 2}, "0.50", "draw"},
-		// all draws is exactly even, and must not be tinted as a win or a loss
-		{db.Record{Games: 4, Draws: 4}, "0.50", "draw"},
-		{db.Record{Games: 3, Wins: 2, Draws: 1}, "0.83", "win"},
-		{db.Record{Games: 0}, "", ""},
-	}
-	for _, c := range cases {
-		if got := ScoreRate(c.r); got != c.rate {
-			t.Errorf("ScoreRate(%+v) = %q, want %q", c.r, got, c.rate)
-		}
-		if got := RateClass(c.r); got != c.tint {
-			t.Errorf("RateClass(%+v) = %q, want %q", c.r, got, c.tint)
-		}
-	}
-}
-
-// TestRateLevelDiverging checks the win-rate ramp: a neutral band around even so
-// a 1-1 day is not painted as good or bad, and a no-games day sits at the middle
-// where the volume ramp renders it empty anyway.
-func TestRateLevelDiverging(t *testing.T) {
-	cases := []struct {
-		r    db.Record
-		want int
-	}{
-		{db.Record{Games: 4, Wins: 4}, rateLevels},
-		{db.Record{Games: 4, Losses: 4}, 0},
-		{db.Record{Games: 2, Wins: 1, Losses: 1}, rateMid},
-		{db.Record{Games: 4, Draws: 4}, rateMid},
-		{db.Record{}, rateMid},
-	}
-	for _, c := range cases {
-		if got := rateLevel(c.r); got != c.want {
-			t.Errorf("rateLevel(%+v) = %d, want %d", c.r, got, c.want)
-		}
-	}
-}
-
-// TestFormGroupFirstURL locks where clicking a match container leads: the strip
-// runs oldest to newest, so the match's first game is its first pip.
-func TestFormGroupFirstURL(t *testing.T) {
-	games := []ProfileGameView{
-		{RoomID: "rA", Result: "Won", Class: "win", Opponent: "a", URL: "/rA/3"},
-		{RoomID: "rA", Result: "Lost", Class: "loss", Opponent: "a", URL: "/rA/2"},
-		{RoomID: "rA", Result: "Won", Class: "win", Opponent: "a", URL: "/rA/1"},
-	}
-	got := NewFormGroups(games, "")
-	if len(got) != 1 {
-		t.Fatalf("got %d groups, want 1", len(got))
-	}
-	if got[0].FirstURL != "/rA/1" {
-		t.Errorf("FirstURL = %q, want the match's opening game /rA/1", got[0].FirstURL)
-	}
-
-	// A match the window cut into still points at game 1, not at the oldest
-	// game that happens to be on screen — "go to the first game" landing on
-	// game 3 would be a quiet lie.
-	cut := NewFormGroups([]ProfileGameView{
-		{RoomID: "rB", Result: "Won", Class: "win", Opponent: "b", URL: "/rB/4"},
-		{RoomID: "rB", Result: "Won", Class: "win", Opponent: "b", URL: "/rB/3"},
-	}, "rB")
-	if !cut[0].Partial {
-		t.Fatal("expected the group to be partial")
-	}
-	if cut[0].FirstURL != "/rB/1" {
-		t.Errorf("partial FirstURL = %q, want /rB/1", cut[0].FirstURL)
-	}
 }

@@ -46,13 +46,6 @@ type Lifetime struct {
 	Played    time.Duration
 }
 
-// VariantRecord is a Record scoped to one time control.
-type VariantRecord struct {
-	Name  string
-	Group string
-	Record
-}
-
 // BotRecord is a Record against one bot persona. Persona is the engine.Personas
 // key, empty for games archived before the persona ladder (which all played at
 // full Queen strength — the display layer resolves empty the same way the
@@ -207,31 +200,6 @@ func TotalsForUser(userID int64) (Record, Lifetime, error) {
 			FirstGame: row.FirstGame.Time,
 			Played:    time.Duration(row.PlayedSeconds) * time.Second,
 		}, nil
-}
-
-// VariantRecordsForUser returns an account's record per time control, busiest
-// first.
-func VariantRecordsForUser(userID int64) ([]VariantRecord, error) {
-	if Pool == nil {
-		return nil, nil
-	}
-	ctx, cancel := Ctx()
-	defer cancel()
-	rows, err := gen.New(Pool).ProfileByVariant(ctx, &userID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]VariantRecord, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, VariantRecord{
-			Name:  r.VariantName,
-			Group: r.VariantGroup,
-			Record: Record{
-				Games: r.Games, Wins: r.Wins, Draws: r.Draws, Losses: r.Losses,
-			},
-		})
-	}
-	return out, nil
 }
 
 // BotRecordsForUser returns an account's record against each bot persona,

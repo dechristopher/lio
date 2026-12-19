@@ -1063,7 +1063,7 @@ func TestRenderSessionList(t *testing.T) {
 
 // profileFixture is a populated, unbanned player page model.
 func profileFixture() ProfileModel {
-	return ProfileModel{
+	m := ProfileModel{
 		UserID:   7,
 		Username: "drewtest",
 		Title:    title.Title{Code: "OG", Name: "Original Gamer"},
@@ -1080,17 +1080,19 @@ func profileFixture() ProfileModel {
 				FirstGame: time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC),
 				Played:    5 * time.Hour,
 			}),
-		Variants: []VariantRecordView{{Name: "½ + 1", Group: "blitz",
-			RecordView: NewRecordView(db.Record{Games: 3, Wins: 2, Losses: 1})}},
 		Bots: []BotRecordView{{Persona: "Queen", Glyph: "♛︎",
 			RecordView: NewRecordView(db.Record{Games: 1, Losses: 1}),
 			Bar:        NewWDLBar(db.Record{Games: 1, Losses: 1})}},
 		Games: []ProfileGameView{{
+			RoomID: "abc123", Index: 1,
 			URL: "/abc123/1", When: "2 days ago", Variant: "½ + 1 blitz",
 			Mode: "Rated", Result: "Won", Class: "win", Opponent: "cdpplayer",
-			OppTitle: "GM",
+			OppTitle: "GM", Reason: "checkmate",
 		}},
 	}
+	// derived exactly as the handler derives it
+	m.Matches = NewRecentMatches(m.Games, "")
+	return m
 }
 
 // TestRenderProfile covers the public player page: identity with the title
@@ -1121,14 +1123,27 @@ func TestRenderProfile(t *testing.T) {
 	mustContain(t, out, ">3<")  // games
 	mustContain(t, out, ">5h<") // played
 	mustNotContain(t, out, "first game")
-	mustContain(t, out, "All games") // lifetime record row
+	// the record card leads with its figures, and the score beside them
+	mustContain(t, out, `class="record-figures"`)
+	mustContain(t, out, ">67%<") // 2 of 3 won, so a 67% score
 	mustContain(t, out, "Versus the computer")
 	// the ladder's glyphs are wrapped so their baseline can be corrected —
 	// these come from a fallback font that sets them low
-	mustContain(t, out, `class="rung-glyph piece-glyph"`)
+	mustContain(t, out, `class="rail-glyph piece-glyph"`)
 	mustContain(t, out, "Queen")
-	mustContain(t, out, `href="/abc123/1"`) // game links into the archive
+	// a lone game is a match row of its own, linking into the archive and
+	// tinted by its result
+	mustContain(t, out, "Recent matches")
+	mustContain(t, out, `class="match-row win"`)
+	mustContain(t, out, `href="/abc123/1"`)
+	mustContain(t, out, "Won by checkmate")
 	mustContain(t, out, "cdpplayer")
+	// one card per job: the cut sections stay cut
+	for _, gone := range []string{"How games end", "Game length", "Recent form", "Win rate"} {
+		mustNotContain(t, out, gone)
+	}
+	// the ladder's next step is the owner's to take, so a visitor gets no button
+	mustNotContain(t, out, "ladder-next")
 	// the page title carries the title code, as the OG/meta treatment does
 	// the title is bracketed in bare-text contexts (tab, search result, share
 	// card) where the page's badge styling cannot separate it from the name
@@ -1244,12 +1259,15 @@ func TestRenderProfileRatingHistory(t *testing.T) {
 	m.HasCharts = true
 	out := renderSmoke(t, Profile(ProfileMeta(m), m))
 
-	mustContain(t, out, "Rating history")
+	mustContain(t, out, ">Ratings<")
 	mustContain(t, out, `class="chart-svg"`)
 	mustContain(t, out, `data-chart-panel="half-one-blitz"`)
 	// the tile is the selector, so it must carry the category the panel keys on
 	mustContain(t, out, `data-chart-tab="half-one-blitz"`)
 	mustContain(t, out, "is-selectable")
+	// the tile for the open panel is pressed in the server's own response, so
+	// the selection is right before any script runs
+	mustContain(t, out, `aria-pressed="true"`)
 	// a provisional prefix means two strokes, one of them dashed by CSS
 	mustContain(t, out, "chart-line-prov")
 	mustContain(t, out, "Dashed while provisional")
@@ -1276,14 +1294,14 @@ func TestRenderProfileRatingHistory(t *testing.T) {
 // the players who see this state.
 func TestRenderProfileEmpty(t *testing.T) {
 	m := profileFixture()
-	m.Ratings, m.Variants, m.Bots, m.Games = nil, nil, nil, nil
+	m.Ratings, m.Bots, m.Games, m.Matches = nil, nil, nil, nil
 	m.Total = NewRecordView(db.Record{})
 	m.Lifetime = NewLifetimeView(db.Record{}, db.Lifetime{})
 	out := renderSmoke(t, Profile(ProfileMeta(m), m))
 
 	// headings survive with no data behind them
 	mustContain(t, out, "Record")
-	mustContain(t, out, "Recent games")
+	mustContain(t, out, "Recent matches")
 	// each is a placeholder that says what is coming
 	mustContain(t, out, `class="stat-empty"`)
 	mustContain(t, out, "wins, draws, and losses appear here")
@@ -1297,12 +1315,32 @@ func TestRenderProfileEmpty(t *testing.T) {
 	own := renderSmokeViewer(t, Viewer{LoggedIn: true, Username: strings.ToUpper(m.Username)}, Profile(ProfileMeta(m), m))
 	mustContain(t, own, "Your wins, draws, and losses appear here")
 	mustContain(t, own, "Finish a rated game to get your first.")
-	// no zero-filled record rows masquerading as a real tally
-	mustNotContain(t, out, "All games")
+	// no zero-filled record figures masquerading as a real tally
+	mustNotContain(t, out, `class="record-figures"`)
 	// an account with no games claims no lifetime facts. Asserted on the exact
 	// phrases NewLifetimeView emits rather than the bare word "played", which
 	// also appears in placeholder prose and made this a trap for future copy.
 	mustNotContain(t, out, "hero-figure-value")
+}
+
+// TestRenderProfileLadderNext covers the ladder's one action: on the owner's
+// own page it offers the weakest bot not yet beaten, posting that persona to
+// the same endpoint every vs-computer entry point uses.
+func TestRenderProfileLadderNext(t *testing.T) {
+	m := profileFixture()
+	m.BotLadder = NewBotLadder(m.Bots) // lost to the Queen, never met the rest
+	own := renderSmokeViewer(t, Viewer{LoggedIn: true, Username: m.Username}, Profile(ProfileMeta(m), m))
+	mustContain(t, own, `action="/new/computer?bot=pawn"`)
+	mustContain(t, own, "Next up: beat the Pawn.")
+	// the shared live-game lock (lio-nav.js) reaches it through this hook
+	mustContain(t, own, "data-new-game")
+
+	// an account that never met a bot gets one sentence, not five empty rungs
+	m.Bots = nil
+	m.BotLadder = NewBotLadder(nil)
+	visitor := renderSmoke(t, Profile(ProfileMeta(m), m))
+	mustContain(t, visitor, "drewtest has not played the computer yet.")
+	mustNotContain(t, visitor, "Not played yet")
 }
 
 // TestStatPlaceholderMeter covers the progress meter a threshold-gated section
@@ -1364,14 +1402,14 @@ func TestSortRatings(t *testing.T) {
 func TestRenderProfileClosed(t *testing.T) {
 	m := profileFixture()
 	m.Closed = true
-	m.Ratings, m.Variants, m.Bots, m.Games = nil, nil, nil, nil
+	m.Ratings, m.Bots, m.Games, m.Matches = nil, nil, nil, nil
 	out := renderSmoke(t, Profile(ProfileMeta(m), m))
 
 	mustContain(t, out, "This account is closed.")
-	mustContain(t, out, ">drewtest</span>") // the name still renders
-	mustNotContain(t, out, "1653")          // ratings suppressed
-	mustNotContain(t, out, "All games")     // record suppressed
-	mustNotContain(t, out, "Recent games")  // games suppressed
+	mustContain(t, out, ">drewtest</span>")  // the name still renders
+	mustNotContain(t, out, "1653")           // ratings suppressed
+	mustNotContain(t, out, "record-figures") // record suppressed
+	mustNotContain(t, out, "Recent matches") // games suppressed
 }
 
 // TestRenderProfileModBar covers the moderator view: the action controls

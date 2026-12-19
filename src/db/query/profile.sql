@@ -74,28 +74,6 @@ SELECT count(*)                            AS games,
                                            AS played_seconds
 FROM mine;
 
--- name: ProfileByVariant :many
--- The same record split by time control, which is how a player actually thinks
--- about their results. Ordered by volume so the page leads with what they play.
-WITH mine AS (
-    SELECT variant_name, variant_group,
-           (CASE WHEN outcome = '1/2-1/2' THEN 0.5
-                 WHEN outcome = (CASE WHEN white_user_id IS NOT DISTINCT FROM $1
-                                          THEN '1-0' ELSE '0-1' END) THEN 1
-                 ELSE 0 END) AS score
-    FROM games
-    WHERE white_user_id = $1
-       OR black_user_id = $1
-)
-SELECT variant_name, variant_group,
-       count(*)                            AS games,
-       count(*) FILTER (WHERE score = 1)   AS wins,
-       count(*) FILTER (WHERE score = 0.5) AS draws,
-       count(*) FILTER (WHERE score = 0)   AS losses
-FROM mine
-GROUP BY variant_name, variant_group
-ORDER BY count(*) DESC, variant_name;
-
 -- name: ProfileVsBots :many
 -- Record against each bot persona. A bot seat is the one with no uid and no
 -- account (game.SeatIsBot's rule, expressed in SQL); NULL bot_persona predates

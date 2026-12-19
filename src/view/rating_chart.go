@@ -23,10 +23,12 @@ import (
 // which no board theme touches.
 
 // Chart geometry in user units. The SVG scales to its container via viewBox, so
-// these are aspect ratio and label spacing, not pixels on screen.
+// these are aspect ratio and label spacing, not pixels on screen. The width is
+// close to the main column's real width on a desktop (about 34rem), so the 10px
+// axis labels render at about 10px there rather than being scaled down.
 const (
-	chartW = 640.0
-	chartH = 180.0
+	chartW = 540.0
+	chartH = 170.0
 	// padding leaves room for the y-axis tick labels (left) and the endpoint
 	// label (right), which sit outside the plot area.
 	padL = 38.0
@@ -114,19 +116,44 @@ func NewRatingCharts(history []db.RatingSeries, current []RatingView, now time.T
 	for _, r := range current {
 		out = append(out, newRatingChart(r, points[r.Category], now))
 	}
-
-	// the first plottable category leads, so the page opens on a real curve
-	// rather than on a placeholder that happens to sort first
-	for i := range out {
-		if out[i].Ready {
-			out[i].Active = true
-			return out
-		}
-	}
-	if len(out) > 0 {
-		out[0].Active = true
+	if i := leadChart(out, current); i >= 0 {
+		out[i].Active = true
 	}
 	return out
+}
+
+// leadChart picks the curve the page opens on: the player's main time control.
+//
+// That is the plottable category with the most games, settled ratings first —
+// the same rule HeadlineRating uses for the page title, so the curve on screen
+// and the number in the tab agree. Picking the first plottable category in
+// time-control order (the old rule) opened most profiles on the fastest
+// control, which for many players is five provisional games beside hundreds of
+// rapid ones.
+//
+// A placeholder leads only when nothing is plottable. -1 means no charts.
+func leadChart(charts []RatingChartView, ratings []RatingView) int {
+	best := -1
+	better := func(i int) bool {
+		if best == -1 {
+			return true
+		}
+		ip := strings.HasSuffix(ratings[i].Rating, "?")
+		bp := strings.HasSuffix(ratings[best].Rating, "?")
+		if ip != bp {
+			return !ip
+		}
+		return ratings[i].Games > ratings[best].Games
+	}
+	for i := range charts {
+		if charts[i].Ready && better(i) {
+			best = i
+		}
+	}
+	if best == -1 && len(charts) > 0 {
+		best = 0
+	}
+	return best
 }
 
 // newRatingChart resolves one category's curve.

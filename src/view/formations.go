@@ -36,9 +36,6 @@ type FormationView struct {
 	// formations played different numbers of times. Empty below the reporting
 	// threshold, where a percentage would be noise.
 	Score string
-	// Width is the row's share of the most-played formation, so the list reads
-	// as a frequency ranking before it reads as a performance one.
-	Width string
 	// Thin marks a formation with too few games to score. The row still renders
 	// — that a player has tried it twice is itself worth seeing — but it makes
 	// no claim about how it went.
@@ -65,10 +62,13 @@ type MatchupView struct {
 
 // FormationsView is the whole section.
 type FormationsView struct {
-	// Mine and Theirs are the account's own formations and the ones played
-	// against it, both most-played first.
-	Mine   []FormationView
-	Theirs []FormationView
+	// Mine is the account's own formations, most-played first.
+	//
+	// The formations played *against* the account used to render beside these.
+	// They were cut in the 2026-12 redesign: the deploy is blind, so what an
+	// opponent tends to set up is not something a player can act on, while
+	// which of their own setups scores is exactly that.
+	Mine []FormationView
 	// Best and Worst are the account's strongest and weakest matchups among
 	// those it has played enough times to judge. Empty when nothing qualifies.
 	Best  []MatchupView
@@ -77,9 +77,14 @@ type FormationsView struct {
 	Games int64
 }
 
-// matchupsShown bounds the best/worst lists. A leaderboard of every matchup
-// played would be a table, not a highlight.
-const matchupsShown = 3
+// matchupsShown bounds the best/worst lists. One each: the card names the
+// single clash to look for and the single one to avoid, and a ranked list of
+// either would be a table, not a highlight.
+const matchupsShown = 1
+
+// setupsShown bounds the setups list on the card. The long tail of formations
+// tried once or twice says little, and the full list ran to a dozen rows.
+const setupsShown = 4
 
 // NewFormations folds per-position records into named formations and matchups.
 //
@@ -91,7 +96,6 @@ const matchupsShown = 3
 func NewFormations(rows []db.FormationRecord) FormationsView {
 	var v FormationsView
 	mine := map[string]*db.Record{}
-	theirs := map[string]*db.Record{}
 	matchups := map[string]*matchupAgg{}
 
 	for _, r := range rows {
@@ -108,7 +112,6 @@ func NewFormations(rows []db.FormationRecord) FormationsView {
 		}
 		v.Games += r.Games
 		addRecord(mine, myName, r.Record)
-		addRecord(theirs, theirName, r.Record)
 
 		// Keyed by name *and seat*. A matchup name denotes a White-vs-Black
 		// clash, so the same name covers two opposite experiences: the account's
@@ -132,7 +135,6 @@ func NewFormations(rows []db.FormationRecord) FormationsView {
 	}
 
 	v.Mine = formationList(mine)
-	v.Theirs = formationList(theirs)
 	v.Best, v.Worst = splitMatchups(matchups)
 	return v
 }
@@ -165,11 +167,7 @@ func formationList(m map[string]*db.Record) []FormationView {
 		return nil
 	}
 	out := make([]FormationView, 0, len(m))
-	var top int64
 	for name, r := range m {
-		if r.Games > top {
-			top = r.Games
-		}
 		f := FormationView{
 			Name:       name,
 			RecordView: NewRecordView(*r),
@@ -188,12 +186,6 @@ func formationList(m map[string]*db.Record) []FormationView {
 		}
 		return out[i].Name < out[j].Name
 	})
-	for i := range out {
-		out[i].Width = "100%"
-		if top > 0 {
-			out[i].Width = strconv.FormatInt(out[i].Bar.Games*100/top, 10) + "%"
-		}
-	}
 	return out
 }
 
@@ -274,4 +266,20 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// setupRows renders the most-played setups as rows. A setup below the
+// reporting threshold still shows, with its game count and no score.
+func setupRows(f FormationsView) []RailRow {
+	n := min(setupsShown, len(f.Mine))
+	out := make([]RailRow, 0, n)
+	for _, s := range f.Mine[:n] {
+		out = append(out, RailRow{
+			Name:   s.Name,
+			Sub:    pluralGames(int(s.Bar.Games)),
+			Bar:    s.Bar,
+			Figure: s.Score,
+		})
+	}
+	return out
 }

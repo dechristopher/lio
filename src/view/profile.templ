@@ -2,53 +2,66 @@ package view
 
 import "strconv"
 
-// Profile renders a public player page: identity, ratings, record and recent
-// games. A closed (banned) account renders a neutral card in place of all of
-// it — no reason, no duration, which are moderator-only. Moderators see the
-// same page plus a moderation bar; that bar is a convenience, never the
-// authorization boundary, since every action it posts is re-checked server-side.
+// Profile renders a public player page.
+//
+// The layout is the home page's: a full-width identity card, then a wide main
+// column beside a narrow side column, stacking into one column on a phone. The
+// main column holds what a visitor comes for (ratings and recent matches); the
+// side column holds compact record cards that all share one row shape
+// (railRow). The year of activity closes the page at full width, where its 53
+// columns fit.
+//
+// It was redesigned in 2026-12 to cut overload: eleven cards became seven, the
+// recent-form strip and the games list merged into one list of matches, and
+// the game-length, how-games-end, and per-time-control record cards were cut.
+// See arch/PROFILE_STATS.md, "The 2026-12 redesign".
+//
+// A closed (banned) account renders a neutral card in place of all of it — no
+// reason, no duration, which are moderator-only. Moderators see the same page
+// plus a moderation bar; that bar is a convenience, never the authorization
+// boundary, since every action it posts is re-checked server-side.
 templ Profile(meta Meta, m ProfileModel) {
 	@base(meta) {
 		<body>
 			<div class="page">
-				@header("w-[92vw] max-w-[60rem]")
-				<main class="w-[92vw] max-w-[60rem] text-left">
-					@profileIdentity(m)
+				@header("w-[92vw] max-w-[34rem] md:max-w-3xl lg:max-w-5xl")
+				// minmax(0, 1fr), not the default 1fr, for the phone column: a 1fr
+				// track grows to its widest item's minimum, and the activity year is
+				// 53 columns at a fixed minimum width. That pushed the whole page
+				// sideways instead of scrolling the heatmap inside its card.
+				<main class="mt-2 pb-8 grid w-[92vw] max-w-[34rem] grid-cols-[minmax(0,1fr)] gap-4 text-left md:max-w-3xl md:grid-cols-12 md:items-start lg:max-w-5xl">
+					@profileHero(m)
 					if m.Closed {
 						@profileClosed()
 					} else {
-						@profileRatingHistory(m)
-						@profileForm(m)
+						// On a phone both columns dissolve (`contents`) and every card
+						// becomes one grid item, so source order is the phone order:
+						// ratings, matches, then the record cards.
+						<div class="contents md:flex md:flex-col md:gap-4 md:col-span-7">
+							@profileRatings(m)
+							@profileMatches(m)
+						</div>
+						<div class="contents md:flex md:flex-col md:gap-4 md:col-span-5">
+							@profileRecord(m)
+							@profileSetups(m)
+							@profileBots(m)
+							@profileRivals(m)
+						</div>
 						@profileActivity(m)
-						<div class="stat-pair">
-							@profileOpponents(m)
-							@profileBotLadder(m)
-						</div>
-						@profileRecords(m)
-						// the two distribution cards pair up on a wide viewport:
-						// both answer "what shape is a typical game", and side by
-						// side they use the width the column was widened for.
-						<div class="stat-pair">
-							@profileEndings(m)
-							@profileLengths(m)
-						</div>
-						@profileFormations(m)
-						@profileGames(m)
 					}
 					if m.ShowMod {
 						@modBar(m)
 					}
 				</main>
 				// The Challenge button in the hero opens the create-game dialog,
-				// which the header now mounts on every page (arch/FOLLOWING.md) —
-				// it used to be mounted here and on the home page only.
+				// which the header mounts on every page (arch/FOLLOWING.md).
 				// The follower / following lists (arch/FOLLOWING.md Phase 2),
 				// mounted wherever their counts can be clicked. A closed
 				// account publishes no counts, so it needs no dialog either.
 				if !m.Closed {
 					@followModal(m.Username, viewer(ctx).Username)
 				}
-				@footer(meta, "max-w-[60rem]")
+				@footer(meta, "max-w-[34rem] md:max-w-3xl lg:max-w-5xl")
 			</div>
 			if m.ShowMod {
 				@confirmActionModal()
@@ -83,45 +96,61 @@ templ Profile(meta Meta, m ProfileModel) {
 	}
 }
 
-// profileIdentity is the hero: who this is, the two figures that summarise a
-// whole history, and every rating they hold. It is the page's high-level view,
-// and the surface trophies and customisation will hang off later — so it stays
-// composed of separate blocks rather than one dense line.
-templ profileIdentity(m ProfileModel) {
-	<div class="card hero mb-3">
+// profileHero is who this is: name and title, whether they are here now, the
+// two counts that summarise a history, and what a visitor can do about any of
+// it. Ratings deliberately live in their own card below, where they double as
+// the rating chart's selector, instead of here as a second copy.
+templ profileHero(m ProfileModel) {
+	<section class="card hero md:col-span-12">
 		<div class="hero-top">
 			<div class="hero-id">
-				<h1 class="hero-name">
-					@playerTitle(m.Title)
-					<span class="min-w-0 truncate">{ m.Username }</span>
-				</h1>
-				if m.Joined != "" {
-					<p class="hero-since">Member since { m.Joined }</p>
-				}
-				// The two public counts (arch/FOLLOWING.md), each opening its
-				// list. The line renders whenever the follow control does, even
-				// at zero: the button's whole effect is on the number beside
-				// it, and a figure that appeared on the first press would read
-				// as a page changing shape under the person pressing it.
-				if !m.Closed && (m.Follow.Show || m.Follow.Control) {
-					<p class="hero-social">
-						<button
-							type="button"
-							class="hero-social-figure"
-							data-follow-open="followers"
-							data-follower-count
-							disabled?={ !m.Follow.HasFollowers }
-						>{ m.Follow.Followers }</button>
-						<span class="hero-social-sep" aria-hidden="true">·</span>
-						<button
-							type="button"
-							class="hero-social-figure"
-							data-follow-open="following"
-							data-following-count
-							disabled?={ !m.Follow.HasFollowing }
-						>{ m.Follow.Following }</button>
-					</p>
-				}
+				<div class="hero-name-row">
+					<h1 class="hero-name">
+						@playerTitle(m.Title)
+						<span class="min-w-0 truncate">{ m.Username }</span>
+					</h1>
+					// Presence is already public on this page (the Challenge
+					// button renders only for an account that is online), so
+					// saying it outright costs nothing and answers the first
+					// question a visitor who wants a game has.
+					if !m.Closed && m.Online {
+						<span class="presence-pill">
+							<span class="presence-dot" aria-hidden="true"></span>
+							Online
+						</span>
+					}
+				</div>
+				// One quiet line: when they joined, and the two public counts
+				// (arch/FOLLOWING.md), each opening its list. The counts render
+				// whenever the follow control does, even at zero: the button's
+				// whole effect is on the number beside it.
+				<p class="hero-meta">
+					if m.Joined != "" {
+						<span>Member since { m.Joined }</span>
+					}
+					if !m.Closed && (m.Follow.Show || m.Follow.Control) {
+						<span class="hero-social">
+							if m.Joined != "" {
+								<span class="hero-sep" aria-hidden="true">·</span>
+							}
+							<button
+								type="button"
+								class="hero-social-figure"
+								data-follow-open="followers"
+								data-follower-count
+								disabled?={ !m.Follow.HasFollowers }
+							>{ m.Follow.Followers }</button>
+							<span class="hero-sep" aria-hidden="true">·</span>
+							<button
+								type="button"
+								class="hero-social-figure"
+								data-follow-open="following"
+								data-following-count
+								disabled?={ !m.Follow.HasFollowing }
+							>{ m.Follow.Following }</button>
+						</span>
+					}
+				</p>
 				// A closed account cannot answer, nor can one that is not on
 				// the site, nor one already seated at a board — see
 				// canChallenge for the rest of the rule. Following is
@@ -145,47 +174,35 @@ templ profileIdentity(m ProfileModel) {
 					</div>
 				}
 			</div>
-			<div class="hero-aside">
-				if m.Lifetime.Show {
-					// the two figures that summarise a whole history, as tiles
-					// rather than prose: they are the numbers a visitor scans for
-					<div class="hero-figures">
-						<div class="hero-figure">
-							<span class="hero-figure-value">{ m.Lifetime.Games }</span>
-							<span class="hero-figure-label">games</span>
-						</div>
-						<div class="hero-figure">
-							<span class="hero-figure-value">{ m.Lifetime.Played }</span>
-							<span class="hero-figure-label">played</span>
-						</div>
+			if !m.Closed && m.Lifetime.Show {
+				// the two figures that summarise a whole history, as tiles
+				// rather than prose: they are the numbers a visitor scans for
+				<dl class="hero-figures">
+					<div class="hero-figure">
+						<dt class="hero-figure-label">Games</dt>
+						<dd class="hero-figure-value">{ m.Lifetime.Games }</dd>
 					</div>
-				}
-				// The page is a snapshot of a history that keeps moving, so it
-				// says how old it is. data-rendered is the server's render time;
-				// lio-profile.js keeps the label current and reloads on a timer.
-				<p class="refresh-row" data-refresh-row data-rendered={ m.RenderedAt }>
-					<span data-refresh-label>Refreshed just now</span>
-					<button type="button" class="refresh-btn" data-refresh aria-label="Refresh profile" title="Refresh profile">
-						@iconRefresh()
-					</button>
-				</p>
-			</div>
+					<div class="hero-figure">
+						<dt class="hero-figure-label">Played</dt>
+						<dd class="hero-figure-value">{ m.Lifetime.Played }</dd>
+					</div>
+				</dl>
+			}
 		</div>
-		if !m.Closed {
-			@heroRatings(m)
+		if m.H2HShow || m.ShowReport {
+			<div class="hero-foot">
+				if m.H2HShow {
+					<p class="hero-h2h">Your record against { m.Username } <span class="hero-h2h-score">{ m.H2H }</span></p>
+				}
+				if m.ShowReport {
+					// Last thing in the hero, and deliberately quiet: a profile
+					// is somewhere people mostly come to read, and a prominent
+					// Report button would invite use as a reaction to losing.
+					<button type="button" class="hero-report-btn" data-report-target={ m.Username }>Report { m.Username }</button>
+				}
+			</div>
 		}
-		if m.H2HShow {
-			<p class="hero-h2h">Your record against { m.Username } <span class="hero-h2h-score">{ m.H2H }</span></p>
-		}
-		if m.ShowReport {
-			// Last thing in the hero, and deliberately quiet: a profile is
-			// somewhere people mostly come to read, and a prominent Report
-			// button would invite use as a reaction to losing.
-			<p class="hero-report">
-				<button type="button" class="hero-report-btn" data-report-target={ m.Username }>Report { m.Username }</button>
-			</p>
-		}
-	</div>
+	</section>
 }
 
 // iconRefresh is the refresh control's glyph.
@@ -196,43 +213,21 @@ templ iconRefresh() {
 	</svg>
 }
 
-// heroRatings is the ratings row inside the hero. It keeps the tiles' job as the
-// rating-curve selector — the categories a player has are the categories they
-// can chart, so there is no second list to keep in step.
-templ heroRatings(m ProfileModel) {
-	<div class="hero-ratings">
-		if len(m.Ratings) == 0 {
-			<p class="hero-ratings-empty">{ profileCopy(ctx, m, "No rating yet. Finish a rated game to get your first.", "{name} has no rating yet.") }</p>
-		} else {
-			<ul class="hero-rating-list">
-				for _, r := range m.Ratings {
-					<li>
-						if m.HasCharts {
-							<button type="button" class="rating-tile is-selectable" data-chart-tab={ r.Category }>
-								@ratingTileBody(r)
-							</button>
-						} else {
-							<div class="rating-tile">
-								@ratingTileBody(r)
-							</div>
-						}
-					</li>
-				}
-			</ul>
-		}
-	</div>
+// iconTick marks a beaten bot rung. Not iconCheck: that one carries Tailwind
+// size utilities, which win over any component rule that would resize it here.
+templ iconTick() {
+	<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+		<polyline points="20 6 9 17 4 12"></polyline>
+	</svg>
 }
 
 // statPlaceholder is the shared empty state for every statistics section: it
 // names what will appear here and, when the gate is a countable threshold, how
-// far off it is. Children are an optional ghosted preview of the chart to come
-// (supplied from Phase 2 onward), hidden from assistive tech since it carries no
-// information the copy does not already state.
+// far off it is. A section short of data keeps its heading and frame and shows
+// this, never disappears: a missing section reads as a broken page to the new
+// players who see it most.
 templ statPlaceholder(p StatPlaceholder) {
 	<div class="stat-empty">
-		<div class="stat-empty-ghost" aria-hidden="true">
-			{ children... }
-		</div>
 		<p class="stat-empty-copy">{ p.Copy }</p>
 		if p.Meter() {
 			<div class="stat-empty-meter" role="presentation">
@@ -248,10 +243,62 @@ templ statPlaceholder(p StatPlaceholder) {
 // account holder is told at the login refusal). It exists at all so an opponent
 // who was wronged can see that something was done.
 templ profileClosed() {
-	<div class="card mb-3">
+	<section class="card md:col-span-12">
 		<p class="text-sm font-semibold text-fg">This account is closed.</p>
 		<p class="mt-1 text-sm text-fg-subtle">Its games remain in the archive.</p>
+	</section>
+}
+
+// cardHead is a card's title row: the heading, and an optional quiet note at
+// the right ("105 games"). Children render after the note, for a control.
+templ cardHead(title, note string) {
+	<div class="card-head">
+		<h2 class="stat-title">{ title }</h2>
+		if note != "" {
+			<p class="card-head-note">{ note }</p>
+		}
+		{ children... }
 	</div>
+}
+
+// profileRatings is every rating the account holds and the curve behind each.
+// The rating tiles are the curve's selector: the categories a player has are
+// the categories they can chart, so there is no second list to keep in step.
+// The server marks one panel active so the card works with JavaScript off;
+// lio-profile.js only swaps which one that is.
+templ profileRatings(m ProfileModel) {
+	<section class="card" id="ratingHistory">
+		@cardHead("Ratings", "")
+		if len(m.Ratings) == 0 {
+			@statPlaceholder(StatPlaceholder{
+				Copy: profileCopy(ctx, m,
+					"No rating yet. Finish a rated game to get your first.",
+					"{name} has no rating yet."),
+			})
+		} else {
+			<div class="rating-tiles" role="group" aria-label="Time control">
+				for _, r := range m.Ratings {
+					if m.HasCharts {
+						<button
+							type="button"
+							class={ "rating-tile is-selectable", templ.KV("is-active", chartActive(m, r.Category)) }
+							data-chart-tab={ r.Category }
+							aria-pressed={ boolAttr(chartActive(m, r.Category)) }
+						>
+							@ratingTileBody(r)
+						</button>
+					} else {
+						<div class="rating-tile">
+							@ratingTileBody(r)
+						</div>
+					}
+				}
+			</div>
+			for _, c := range m.Charts {
+				@ratingChartPanel(m, c)
+			}
+		}
+	</section>
 }
 
 // ratingTileBody is the tile's contents, shared by its static and selectable
@@ -270,66 +317,34 @@ templ ratingTileBody(r RatingView) {
 	<span class="rating-tile-games">{ pluralGames(r.Games) }</span>
 }
 
-// profileRatingHistory is the rating curve, one panel per time control with the
-// rating tiles above acting as the selector. The server marks one panel active
-// so the section works with JavaScript disabled — lio-profile.js only swaps
-// which one that is.
-templ profileRatingHistory(m ProfileModel) {
-	<div class="card mb-3" id="ratingHistory">
-		<h2 class="stat-title">Rating history</h2>
-		if len(m.Charts) == 0 {
-			@statPlaceholder(StatPlaceholder{
-				Copy: profileCopy(ctx, m,
-					"Your rating over time shows here, one curve per time control, with your peak and recent form.",
-					"{name}'s rating over time shows here, one curve per time control, with their peak and recent form."),
-			})
-		} else {
-			if len(m.Charts) > 1 {
-				<div class="chart-tabs" role="tablist" aria-label="Rating time control">
-					for _, c := range m.Charts {
-						<button
-							type="button"
-							class={ "chart-tab", templ.KV("is-active", c.Active) }
-							role="tab"
-							aria-selected={ boolAttr(c.Active) }
-							data-chart-tab={ c.Category }
-						>{ c.Label }</button>
-					}
-				</div>
-			}
-			for _, c := range m.Charts {
-				@ratingChartPanel(m, c)
-			}
-		}
-	</div>
-}
-
-// ratingChartPanel is one category's curve: the summary figures, the plot, and
+// ratingChartPanel is one category's curve: two summary figures, the plot, and
 // a visually-hidden table of the same numbers so the values are never locked
-// behind a hover.
+// behind a hover. The current rating is not repeated here; it is on the tile
+// directly above.
 templ ratingChartPanel(m ProfileModel, c RatingChartView) {
 	<figure
 		class={ "chart-panel", templ.KV("is-active", c.Active) }
 		data-chart-panel={ c.Category }
-		role="tabpanel"
 	>
 		if !c.Ready {
 			@statPlaceholder(chartPlaceholder(ctx, m, c.Placeholder))
 		} else {
-			<div class="chart-figures">
-				<div class="chart-figure">
-					<span class="chart-figure-label">Current</span>
-					<span class="chart-figure-value">{ c.Current }</span>
-				</div>
-				<div class="chart-figure">
-					<span class="chart-figure-label">Peak</span>
-					<span class="chart-figure-value">{ c.Best }</span>
-				</div>
-				if c.Change != "" {
+			<div class="chart-head">
+				<dl class="chart-figures">
 					<div class="chart-figure">
-						<span class="chart-figure-label">Overall</span>
-						<span class={ "chart-figure-value", chartChangeClass(c) }>{ c.Change }</span>
+						<dt class="chart-figure-label">Peak</dt>
+						<dd class="chart-figure-value">{ c.Best }</dd>
 					</div>
+					if c.Change != "" {
+						<div class="chart-figure">
+							<dt class="chart-figure-label">Change</dt>
+							<dd class={ "chart-figure-value", chartChangeClass(c) }>{ c.Change }</dd>
+						</div>
+					}
+				</dl>
+				if c.Prov != "" {
+					// annotates the dashed stretch of the line
+					<figcaption class="chart-caption">Dashed while provisional</figcaption>
 				}
 			</div>
 			<div class="chart-plot" data-chart-hover>
@@ -366,12 +381,6 @@ templ ratingChartPanel(m ProfileModel, c RatingChartView) {
 				</svg>
 				<div class="chart-tip" hidden></div>
 			</div>
-			if c.Prov != "" {
-				<figcaption class="chart-caption">
-					{ c.Label }
-					<span class="chart-caption-note">Dashed while provisional</span>
-				</figcaption>
-			}
 			// The same numbers as a table, for screen readers and anyone who
 			// cannot use a hover readout. The wrapper carries sr-only, not the
 			// table: `sr-only` pins width/height to 1px with overflow hidden,
@@ -395,451 +404,360 @@ templ ratingChartPanel(m ProfileModel, c RatingChartView) {
 	</figure>
 }
 
-// profileRecords is the win/draw/loss picture: lifetime, split by time control,
-// and against each bot persona.
-templ profileRecords(m ProfileModel) {
-	<div class="card mb-3">
-		<h2 class="stat-title">Record</h2>
-		if m.Total.Empty {
+// profileMatches is what happened lately, one row per match. A match's games
+// are its pips, each a link to that game's replay; the row itself opens the
+// match's first game.
+//
+// The page reports its own age here, beside the list that goes stale fastest.
+// data-rendered is the server's render time; lio-profile.js keeps the label
+// current and reloads the page on a timer.
+templ profileMatches(m ProfileModel) {
+	<section class="card">
+		@cardHead("Recent matches", "") {
+			<p class="refresh-row" data-refresh-row data-rendered={ m.RenderedAt }>
+				<span data-refresh-label>Updated just now</span>
+				<button type="button" class="refresh-btn" data-refresh aria-label="Refresh profile" title="Refresh profile">
+					@iconRefresh()
+				</button>
+			</p>
+		}
+		if len(m.Matches) == 0 {
 			@statPlaceholder(StatPlaceholder{
-				Copy: profileCopy(ctx, m,
-					"Your wins, draws, and losses appear here: overall, by time control, and against each bot.",
-					"{name}'s wins, draws, and losses appear here: overall, by time control, and against each bot."),
+				Copy: "Finished games show here, newest first, each linking to a replay.",
 			})
 		} else {
-		<div class="mt-3">
-			@recordRow("All games", m.Total)
-		</div>
-		if len(m.Colors) > 0 {
-			// the seat split renders through the same row component as every
-			// other tally, so its bars and numbers line up with them instead of
-			// forming a second column layout beside them
-			<ul class="mt-2 flex flex-col gap-1.5">
-				for _, c := range m.Colors {
-					<li>
-						@recordRow(c.Label, c.RecordView)
-					</li>
+			<ol class="match-list">
+				for _, mt := range m.Matches {
+					@matchRow(mt)
 				}
-			</ul>
+			</ol>
 		}
-		if len(m.Variants) > 0 {
-			<ul class="mt-2 flex flex-col gap-1">
-				for _, v := range m.Variants {
-					<li>
-						@recordRow(v.Name+" "+v.Group, v.RecordView)
-					</li>
-				}
-			</ul>
-		}
-		}
-	</div>
+	</section>
 }
 
-// profileForm is the recent-form strip: the last games as a left-to-right run
-// of result pips, with the current and best streak beside it. It reads as a
-// timeline, so it runs oldest to newest — the opposite of the games list below.
-templ profileForm(m ProfileModel) {
-	<div class="card form-card mb-3">
-		<div class="flex flex-wrap items-baseline justify-between gap-2">
-			<h2 class="stat-title">Recent form</h2>
-			if m.Streaks.Show {
-				<p class="text-xs text-fg-subtle">
-					if m.Streaks.Current != "" {
-						<span>Current </span><span class={ "form-streak", m.Streaks.Class }>{ m.Streaks.Current }</span>
-					}
-					if m.Streaks.Current != "" && m.Streaks.Best != "" {
-						<span class="record-sep">·</span>
-					}
-					if m.Streaks.Best != "" {
-						<span>Best </span><span class="form-streak win">{ m.Streaks.Best }</span>
-					}
-				</p>
+// matchRow is one recent match. The whole row is one link (a "stretched" link:
+// the anchor's ::after covers the row), and the pips sit above that layer as
+// links of their own. Nesting anchors is invalid HTML, and this keeps every
+// target a real, keyboard-reachable link without any JavaScript.
+templ matchRow(mt MatchView) {
+	<li class={ "match-row", mt.Class }>
+		<span class="match-who">
+			<a class="match-link" href={ templ.SafeURL(mt.URL) } aria-label={ mt.Label }>
+				if mt.OppTitle != "" {
+					<span class="player-title">{ mt.OppTitle }</span>
+				}
+				if mt.OppGlyph != "" {
+					<span class="piece-glyph match-glyph">{ mt.OppGlyph }</span>
+				}
+				<span class="truncate">{ mt.Opponent }</span>
+			</a>
+			if mt.OppRating != "" {
+				<span class="match-opp-rating">{ mt.OppRating }</span>
 			}
-		</div>
-		if len(m.Form) == 0 {
-			@statPlaceholder(StatPlaceholder{
-				Copy: profileCopy(ctx, m,
-					"Your recent results show here, oldest to newest, grouped by match.",
-					"{name}'s recent results show here, oldest to newest, grouped by match."),
-			})
-		} else {
-			// Matches are the wrapping unit, so a narrow viewport reflows whole
-			// groups and never splits one across a line break. The strip itself
-			// stays bare pips + score; opponent and time control live in the
-			// readout, which costs no width.
-			<ol class="form-strip" aria-label="Recent matches, oldest first">
-				for _, fg := range m.Form {
-					<li
-						class={ "form-group",
-							templ.KV("is-match", fg.Match()),
-							templ.KV("is-single", !fg.Match()) }
-						style={ "--pips:" + fg.PipCount }
-						data-form-result={ fg.Result }
-						data-form-detail={ fg.Detail }
-						data-form-class={ fg.Class }
-						if fg.Match() {
-							data-form-href={ fg.FirstURL }
-						}
-					>
-						<ol class="form-pips">
-							for _, p := range fg.Pips {
-								<li>
-									// each pip carries its own readout, so hovering one
-									// game inside a match reports that game and not the
-									// match around it
-									<a
-										class={ "form-pip", p.Class, templ.KV("is-latest", p.Latest) }
-										href={ templ.SafeURL(p.URL) }
-										title={ p.Label }
-										data-form-result={ p.Result }
-										data-form-detail={ p.Detail }
-										data-form-class={ p.Class }
-									>
-										<span class="sr-only">{ p.Label }</span>
-									</a>
-								</li>
-							}
-						</ol>
-						if fg.Match() {
-							// Only a real match carries a score. On a lone game the
-							// score restates what the pip's colour already says, and a
-							// row of "1–0 0–1 1–0" drowns out the matches that are the
-							// point of grouping at all.
-							// A real anchor so the match is keyboard-reachable and
-							// opens in a new tab like any link; the surrounding
-							// container forwards a click here too (lio-profile.js), so
-							// the whole match is a target and not just its score.
-							<a
-								class={ "form-score", fg.Class, templ.KV("is-partial", fg.Partial) }
-								href={ templ.SafeURL(fg.FirstURL) }
-								title={ "Open " + fg.Result + " · game 1 of this match" }
-							>{ fg.Score }</a>
-						}
+		</span>
+		if mt.Delta != "" {
+			<span class={ "match-delta", mt.DeltaClass }>{ mt.Delta }</span>
+		}
+		<span class="match-sub">
+			<span class={ "match-result", mt.Class }>{ mt.Result }</span>
+			if mt.Games != "" {
+				<span class="match-sep" aria-hidden="true">·</span>
+				<span>{ mt.Games }</span>
+			}
+			<span class="match-sep" aria-hidden="true">·</span>
+			<span>{ mt.Variant }</span>
+			<span class="match-sep" aria-hidden="true">·</span>
+			<span class="whitespace-nowrap">{ mt.When }</span>
+		</span>
+		if mt.IsMatch() {
+			<ol class="match-pips" aria-label="Games in this match">
+				for _, p := range mt.Pips {
+					<li>
+						<a class={ "match-pip", p.Class } href={ templ.SafeURL(p.URL) } title={ p.Label } aria-label={ p.Label }></a>
 					</li>
 				}
 			</ol>
-			// A reserved line rather than a floating tooltip: a tip anchored to a
-			// wrapped group covers whatever sits above it (here, the streak
-			// line), and clamping it inside the card is positioning maths that
-			// buys nothing. The line always occupies its height, so filling it
-			// shifts nothing.
-			// Split so the result half carries the win/draw/loss tint the pips
-			// use: the same outcome should read the same colour wherever it
-			// appears on the page.
-			<p class="form-readout" aria-live="polite">
-				{{ d := FormReadoutDefault(m.Form) }}
-				// Named only while the line is describing the newest game, and set
-				// in the same colour as that game's ring, so the label and the
-				// highlight it refers to are visibly the same thing. Hidden the
-				// moment a hover takes over, since the line then describes
-				// whatever is ringed in accent instead.
-				<span class="form-readout-latest">Latest:</span>
-				<span class={ "form-readout-result", d.Class }>{ d.Result }</span>
-				<span class="form-readout-detail">{ d.Detail }</span>
-			</p>
 		}
-	</div>
+	</li>
 }
 
-// profileEndings is the how-games-end breakdown: one row per method, ranked by
-// frequency, each row's bar split into the results it produced. Answers "you win
-// by checkmate and lose on time", which a bare frequency count cannot.
-templ profileEndings(m ProfileModel) {
-	<div class="card mb-3">
-		<h2 class="stat-title">How games end</h2>
-		if len(m.Endings) == 0 {
+// profileRecord is the win/draw/loss picture: the lifetime total as figures and
+// one bar, the split by seat, and streaks.
+templ profileRecord(m ProfileModel) {
+	<section class="card">
+		if m.Total.Empty {
+			@cardHead("Record", "")
 			@statPlaceholder(StatPlaceholder{
 				Copy: profileCopy(ctx, m,
-					"Checkmate, resignation, time, or a draw: how your games end, and how each tends to go for you.",
-					"Checkmate, resignation, time, or a draw: how {name}'s games end, and how each tends to go for them."),
+					"Your wins, draws, and losses appear here, with your score as White and as Black.",
+					"{name}'s wins, draws, and losses appear here, with their score as White and as Black."),
 			})
 		} else {
-			<ul class="mt-3 flex flex-col gap-2">
-				for _, e := range m.Endings {
-					<li class="ending-row">
-						<span class="ending-label">{ e.Label }</span>
-						<span class="ending-track" style={ "width:" + e.Width }>
-							@wdlBar(e.Bar)
-						</span>
-						<span class="ending-count">{ e.Games }</span>
-					</li>
+			@cardHead("Record", pluralGames(int(m.Total.Bar.Games)))
+			// The three counts double as the legend for every bar in the side
+			// column: each carries its colour key, and every other bar sits
+			// beside a figure of its own, so colour is never the only channel.
+			<dl class="record-figures">
+				<div class="record-figure">
+					<dt><span class="wdl-key win" aria-hidden="true"></span>Won</dt>
+					<dd class="record-figure-value">{ m.Total.Wins }</dd>
+					<dd class="record-figure-share">{ m.Total.WinPct }</dd>
+				</div>
+				<div class="record-figure">
+					<dt><span class="wdl-key draw" aria-hidden="true"></span>Drew</dt>
+					<dd class="record-figure-value">{ m.Total.Draws }</dd>
+					<dd class="record-figure-share">{ m.Total.DrawPct }</dd>
+				</div>
+				<div class="record-figure">
+					<dt><span class="wdl-key loss" aria-hidden="true"></span>Lost</dt>
+					<dd class="record-figure-value">{ m.Total.Losses }</dd>
+					<dd class="record-figure-share">{ m.Total.LossPct }</dd>
+				</div>
+				<div class="record-figure is-score" title={ scoreTitle }>
+					<dt>Score</dt>
+					<dd class="record-figure-value">{ m.Total.ScorePct }</dd>
+				</div>
+			</dl>
+			<div class="record-bar" role="img" aria-label={ m.Total.Bar.Label() }>
+				@wdlBar(m.Total.Bar)
+			</div>
+			if len(m.Colors) > 0 {
+				<ul class="rail-list">
+					for _, r := range colorRows(m.Colors) {
+						@railRow(r)
+					}
+				</ul>
+			}
+			if m.Streaks.Show {
+				<dl class="record-streaks">
+					if m.Streaks.Current != "" {
+						<div>
+							<dt>Current streak</dt>
+							<dd class={ "record-streak", m.Streaks.Class }>{ m.Streaks.Current }</dd>
+						</div>
+					}
+					if m.Streaks.Best != "" {
+						<div>
+							<dt>Best streak</dt>
+							<dd class="record-streak win">{ m.Streaks.Best }</dd>
+						</div>
+					}
+				</dl>
+			}
+		}
+	</section>
+}
+
+// profileSetups is the octad-specific card: which of the named formations this
+// account sets up, how each scores, and the one clash to look for and the one
+// to avoid. The deploy is blind — made without seeing the opponent's — so this
+// is the only feedback a player gets on a decision they make every game.
+templ profileSetups(m ProfileModel) {
+	<section class="card">
+		if len(m.Formations.Mine) == 0 {
+			@cardHead("Setups", "")
+			@statPlaceholder(StatPlaceholder{
+				Copy: profileCopy(ctx, m,
+					"Every game starts with a secret setup. After a few games, this shows the setups you choose and how each one scores for you.",
+					"Every game starts with a secret setup. After a few games, this shows the setups {name} chooses and how each one scores for them."),
+			})
+		} else {
+			@cardHead("Setups", pluralGames(int(m.Formations.Games)))
+			<ul class="rail-list">
+				for _, r := range setupRows(m.Formations) {
+					@railRow(r)
 				}
 			</ul>
-			@wdlLegend()
-		}
-	</div>
-}
-
-// profileLengths is the game-length histogram in plies.
-templ profileLengths(m ProfileModel) {
-	<div class="card mb-3">
-		<div class="flex flex-wrap items-baseline justify-between gap-2">
-			<h2 class="stat-title">Game length</h2>
-			if m.Lengths.Median != "" {
-				<p class="text-xs text-fg-subtle">Median { m.Lengths.Median }</p>
-			}
-		</div>
-		if len(m.Lengths.Buckets) == 0 {
-			@statPlaceholder(StatPlaceholder{
-				Copy: profileCopy(ctx, m,
-					"How long your games run, in moves: whether you win quickly or grind out long endgames.",
-					"How long {name}'s games run, in moves: whether they win quickly or grind out long endgames."),
-			})
-		} else {
-			<div class="length-chart">
-				for _, b := range m.Lengths.Buckets {
-					<div
-						class="length-col"
-						if b.Games > 0 {
-							data-len-win={ b.Win }
-							data-len-draw={ b.Draw }
-							data-len-loss={ b.Loss }
-						}
-					>
-						// the dominant share, tinted like the segment it names. It
-						// frames the column: with the biggest share and its colour
-						// stated, the two remaining bands are readable at a glance,
-						// which three unlabelled bands are not.
-						<span class={ "length-top", b.TopClass }>{ b.Top }</span>
-						<div class="length-bar-wrap">
-							<div class="length-bar" style={ "height:" + b.Height }>
-								@wdlBar(b.Bar)
-							</div>
-						</div>
-						<span class="length-count">{ b.Count }</span>
-						<span class="length-label">{ b.Label }</span>
-					</div>
-				}
-				<div class="length-tip" hidden>
-					<span class="length-tip-seg win"></span>
-					<span class="length-tip-seg draw"></span>
-					<span class="length-tip-seg loss"></span>
-				</div>
-			</div>
-			@wdlLegend()
-		}
-	</div>
-}
-
-// profileFormations is the octad-specific section: what the account sets up,
-// what it faces, and which specific clashes it wins. The deploy is blind — made
-// without seeing the opponent's — so this is the only feedback a player gets on
-// a decision they make every game with no information.
-templ profileFormations(m ProfileModel) {
-	<div class="card mb-3">
-		<div class="flex flex-wrap items-baseline justify-between gap-2">
-			<h2 class="stat-title">Formations</h2>
-			if m.Formations.Games > 0 {
-				<p class="text-xs text-fg-subtle">{ pluralGames(int(m.Formations.Games)) }</p>
-			}
-		</div>
-		if len(m.Formations.Mine) == 0 {
-			@statPlaceholder(StatPlaceholder{
-				Copy: profileCopy(ctx, m,
-					"Every game starts with a secret setup. After a few games, this shows the formations you choose, the ones you face, and how each one scores for you.",
-					"Every game starts with a secret setup. After a few games, this shows the formations {name} chooses, the ones they face, and how each one scores for them."),
-			})
-		} else {
-			<div class="formation-cols mt-3">
-				@formationColumn("Played", m.Formations.Mine)
-				@formationColumn("Faced", m.Formations.Theirs)
-			</div>
-			if len(m.Formations.Best) > 0 {
-				<div class="matchup-cols">
-					@matchupList("Best matchups", m.Formations.Best, "win")
+			if len(m.Formations.Best) > 0 || len(m.Formations.Worst) > 0 {
+				<div class="matchups">
+					if len(m.Formations.Best) > 0 {
+						@matchupCallout("Best matchup", m.Formations.Best[0], "win")
+					}
 					if len(m.Formations.Worst) > 0 {
-						@matchupList("Worst matchups", m.Formations.Worst, "loss")
+						@matchupCallout("Worst matchup", m.Formations.Worst[0], "loss")
 					}
 				</div>
 			}
-			@wdlLegend()
 		}
-	</div>
+	</section>
 }
 
-// formationColumn is one ranked column of formations. The track width ranks by how
-// often each is played; the score beside it says how it went.
-templ formationColumn(heading string, fs []FormationView) {
-	<div>
-		<p class="formation-head">{ heading }</p>
-		<ul class="mt-2 flex flex-col gap-1.5">
-			for _, f := range fs {
-				<li class="formation-row" title={ f.Games + " games" }>
-					<span class="formation-name">{ f.Name }</span>
-					<span class="formation-track" style={ "width:" + f.Width }>
-						@wdlBar(f.Bar)
-					</span>
-					if f.Thin {
-						// too few games to score: the row still shows, because
-						// having tried a formation twice is worth seeing, but it
-						// makes no claim about how it went
-						<span class="formation-score is-thin">{ f.Games }</span>
-					} else {
-						<span class="formation-score">{ f.Score }</span>
-					}
-				</li>
-			}
-		</ul>
-	</div>
-}
-
-// matchupList names specific clashes. The matchup's own proper name leads,
+// matchupCallout names one specific clash. The matchup's own proper name leads,
 // since that is the thing two players can actually talk about.
-templ matchupList(heading string, ms []MatchupView, tint string) {
-	<div>
-		<p class="formation-head">{ heading }</p>
-		<ul class="mt-2 flex flex-col gap-1.5">
-			for _, mu := range ms {
-				<li class="matchup-row">
-					<span class="matchup-name">{ mu.Name }</span>
-					// the seat is not decoration: a matchup name is a
-					// White-vs-Black clash, so the same name is two opposite
-					// experiences and the row has to say which it reports
-					<span class="matchup-vs">{ mu.Mine } vs { mu.Them } · { mu.Seat }</span>
-					<span class={ "matchup-score", tint }>{ mu.Score }</span>
-				</li>
-			}
-		</ul>
+templ matchupCallout(heading string, mu MatchupView, tint string) {
+	<div class={ "matchup", tint }>
+		<p class="matchup-head">{ heading }</p>
+		<p class="matchup-name">
+			<span class="min-w-0">{ mu.Name }</span>
+			<span class="matchup-score" title={ scoreTitle }>{ mu.Score }</span>
+		</p>
+		// the seat is not decoration: a matchup name is a White-vs-Black
+		// clash, so the same name is two opposite experiences and the line
+		// has to say which it reports
+		<p class="matchup-vs">{ mu.Mine } vs { mu.Them }, { mu.Seat }</p>
 	</div>
 }
 
-// profileActivity is the year heatmap. Days are UTC and day-grained on purpose:
-// a public record of when someone plays is a public record of when they are
-// awake, so there is no hour-of-day breakdown here and never will be.
-templ profileActivity(m ProfileModel) {
-	<div class="card mb-3">
-		<div class="flex flex-wrap items-baseline justify-between gap-2">
-			<h2 class="stat-title">Activity</h2>
-			if m.Activity.Show {
-				<p class="text-xs text-fg-subtle">{ m.Activity.Total } across { m.Activity.Days } · { m.Activity.Busiest }</p>
+// profileBots is the Pawn to Queen climb. Every rung renders, played or not:
+// the ladder is the shape of the climb, and a gap in it is information. On the
+// player's own page it ends in the one thing to do next: play the weakest bot
+// they have not beaten yet.
+templ profileBots(m ProfileModel) {
+	<section class="card">
+		if LadderPlayed(m.BotLadder) {
+			@cardHead("Versus the computer", "Beaten "+strconv.Itoa(BeatenCount(m.BotLadder))+" of "+strconv.Itoa(len(m.BotLadder)))
+			<ul class="rail-list">
+				for _, r := range ladderRows(m.BotLadder) {
+					@railRow(r)
+				}
+			</ul>
+		} else {
+			// Five faded "not played yet" rows say one thing five times, so an
+			// account that has never met a bot gets the one sentence instead.
+			@cardHead("Versus the computer", "")
+			@statPlaceholder(StatPlaceholder{
+				Copy: profileCopy(ctx, m,
+					"Five bots, from the Pawn up to the Queen. Beat each one to climb the ladder.",
+					"{name} has not played the computer yet."),
+			})
+		}
+		if ownProfile(ctx, m) {
+			{{ next, ok := NextRung(m.BotLadder) }}
+			if ok {
+				<form action={ templ.SafeURL("/new/computer?bot=" + next.Key) } method="POST" class="ladder-next">
+					<p class="ladder-next-copy">
+						<span class="piece-glyph" aria-hidden="true">{ next.Glyph }</span>
+						Next up: beat the { next.Name }.
+					</p>
+					<button
+						type="submit"
+						class="btn btn-primary ladder-next-btn"
+						data-new-game
+						title={ createBlockedTitle(ctx, "Play the "+next.Name) }
+						disabled?={ viewer(ctx).LiveGame != nil }
+					>Play</button>
+				</form>
+			} else {
+				<p class="ladder-done">You have beaten every bot. Nice work!</p>
 			}
-		</div>
+		}
+	</section>
+}
+
+// profileRivals is who this account actually plays. Guest and bot seats are
+// absent by design: a session is not a person to have a rivalry with, and the
+// bots have their own ladder above.
+templ profileRivals(m ProfileModel) {
+	<section class="card">
+		@cardHead("Top opponents", "")
+		if len(m.Opponents) == 0 {
+			@statPlaceholder(StatPlaceholder{
+				Copy: profileCopy(ctx, m,
+					"The players you meet most appear here, with your score against each.",
+					"The players {name} meets most appear here, with their score against each."),
+			})
+		} else {
+			<ul class="rail-list">
+				for _, r := range rivalRows(m.Opponents) {
+					@railRow(r)
+				}
+			</ul>
+		}
+	</section>
+}
+
+// railRow is the one row shape every side-column card renders: the name over
+// its evidence ("35 games"), the win/draw/loss bar, and the score. The bar is
+// hidden from assistive tech here; the figure and the game count say what it
+// shows.
+templ railRow(r RailRow) {
+	<li class={ "rail-row", templ.KV("is-dim", r.Dim) }>
+		<span class="rail-name">
+			if r.Glyph != "" {
+				<span class="rail-glyph piece-glyph" aria-hidden="true">{ r.Glyph }</span>
+			}
+			if r.Title != "" {
+				<span class="player-title">{ r.Title }</span>
+			}
+			if r.URL != "" {
+				<a class="rail-link truncate" href={ templ.SafeURL(r.URL) }>{ r.Name }</a>
+			} else {
+				<span class="truncate">{ r.Name }</span>
+			}
+			if r.Beaten {
+				<span class="rail-beaten" title="Beaten at least once">
+					@iconTick()
+					<span class="sr-only">beaten</span>
+				</span>
+			}
+		</span>
+		<span class="rail-sub">{ r.Sub }</span>
+		<span class="rail-bar" aria-hidden="true">
+			if r.Bar.Games > 0 {
+				@wdlBar(r.Bar)
+			}
+		</span>
+		if r.Figure != "" {
+			<span class="rail-figure" title={ scoreTitle }>{ r.Figure }</span>
+		} else {
+			<span class="rail-figure is-empty" aria-hidden="true">—</span>
+		}
+	</li>
+}
+
+// profileActivity is the year heatmap, at full width so all 53 weeks fit. Days
+// are UTC and day-grained on purpose: a public record of when someone plays is
+// a public record of when they are awake, so there is no hour-of-day breakdown
+// here and never will be.
+templ profileActivity(m ProfileModel) {
+	<section class="card md:col-span-12">
 		if !m.Activity.Show {
+			@cardHead("Activity", "")
 			@statPlaceholder(StatPlaceholder{
 				Copy: "A year of play, one square per day. The more games in a day, the brighter its square.",
 			})
 		} else {
-			// Both ramps ship on every cell and the mode swaps which one the
-			// stylesheet reads, so toggling a year of squares costs no round
-			// trip and no re-render.
+			@cardHead("Activity", m.Activity.Total+" on "+m.Activity.Days+" in the last year")
 			// the tooltip lives outside the scroll box: `overflow-x: auto` makes
 			// overflow-y compute to auto as well, so a tip anchored inside it
 			// gets cropped the moment it reaches above the first row
 			<div class="heatmap-wrap">
-			<div class="heatmap-scroll">
-				<div class="heatmap" data-heatmap data-mode="volume">
-					<div class="heatmap-months">
-						for _, mo := range m.Activity.Months {
-							<span class="heatmap-month" style={ "grid-column:" + mo.Col }>{ mo.Name }</span>
-						}
-					</div>
-					<div class="heatmap-grid">
-						for _, w := range m.Activity.Weeks {
-							for _, d := range w.Days {
-								if d.Future {
-									<span class="heatmap-day is-future"></span>
-								} else {
-									<span
-										class={ "heatmap-day", heatLevel(d.Level), heatRate(d.Rate) }
-										data-when={ d.When }
-										data-games={ d.Games }
-										data-score={ d.Score }
-										aria-label={ d.Label }
-									></span>
+				<div class="heatmap-scroll">
+					// One accessible name for the whole grid. Three hundred and
+					// seventy labelled squares is a list nobody would listen to;
+					// the summary is what the grid says.
+					<div class="heatmap" data-heatmap role="img" aria-label={ m.Activity.Total + " on " + m.Activity.Days + " in the last year" }>
+						<div class="heatmap-months" aria-hidden="true">
+							for _, mo := range m.Activity.Months {
+								<span class="heatmap-month" style={ "grid-column:" + mo.Col }>{ mo.Name }</span>
+							}
+						</div>
+						<div class="heatmap-grid" aria-hidden="true">
+							for _, w := range m.Activity.Weeks {
+								for _, d := range w.Days {
+									if d.Future {
+										<span class="heatmap-day is-future"></span>
+									} else {
+										<span class={ "heatmap-day", heatLevel(d.Level) } data-label={ d.Label }></span>
+									}
 								}
 							}
-						}
+						</div>
 					</div>
 				</div>
+				<div class="heatmap-tip" hidden></div>
 			</div>
-			<div class="heatmap-tip" hidden></div>
-			</div>
-			<div class="heatmap-foot">
-				<p class="heatmap-legend" data-legend="volume">
-					Less
-					<span class="heatmap-key l0"></span>
-					<span class="heatmap-key l1"></span>
-					<span class="heatmap-key l2"></span>
-					<span class="heatmap-key l3"></span>
-					<span class="heatmap-key l4"></span>
-					More
-				</p>
-				<p class="heatmap-legend" data-legend="rate" hidden>
-					Losing
-					<span class="heatmap-key r0"></span>
-					<span class="heatmap-key r1"></span>
-					<span class="heatmap-key r2"></span>
-					<span class="heatmap-key r3"></span>
-					<span class="heatmap-key r4"></span>
-					Winning
-				</p>
-				<div class="heatmap-modes" role="group" aria-label="Heatmap coloring">
-					<button type="button" class="heatmap-mode is-active" data-heatmap-mode="volume">Games</button>
-					<button type="button" class="heatmap-mode" data-heatmap-mode="rate">Win rate</button>
-				</div>
-			</div>
+			<p class="heatmap-legend" aria-hidden="true">
+				Less
+				<span class="heatmap-key l0"></span>
+				<span class="heatmap-key l1"></span>
+				<span class="heatmap-key l2"></span>
+				<span class="heatmap-key l3"></span>
+				<span class="heatmap-key l4"></span>
+				More
+			</p>
 		}
-	</div>
-}
-
-// profileOpponents is who this account actually plays. Anonymous and bot seats
-// are absent by design: a session is not a person to have a rivalry with, and
-// the bots have their own ladder beside this.
-templ profileOpponents(m ProfileModel) {
-	<div class="card mb-3">
-		<h2 class="stat-title">Most played</h2>
-		if len(m.Opponents) == 0 {
-			@statPlaceholder(StatPlaceholder{
-				Copy: profileCopy(ctx, m,
-					"The opponents you meet most appear here, with your record against each.",
-					"The opponents {name} meets most appear here, with their record against each."),
-			})
-		} else {
-			<ul class="mt-3 flex flex-col gap-1.5">
-				for _, o := range m.Opponents {
-					<li class="opponent-row">
-						<a class="opponent-name" href={ templ.SafeURL(o.URL) }>
-							if o.Title != "" {
-								<span class="player-title">{ o.Title }</span>
-							}
-							{ o.Username }
-						</a>
-						<span class="opponent-games">{ o.Games }</span>
-						<span class="opponent-track">
-							@wdlBar(o.Bar)
-						</span>
-						<span class={ "opponent-score", o.Class }>{ o.Score }</span>
-					</li>
-				}
-			</ul>
-			@wdlLegend()
-		}
-	</div>
-}
-
-// profileBotLadder is the Pawn→Queen climb. Every rung renders, played or not:
-// the ladder is the shape of the climb, and a gap in it is information.
-templ profileBotLadder(m ProfileModel) {
-	<div class="card mb-3">
-		<h2 class="stat-title">Versus the computer</h2>
-		<ul class="mt-3 flex flex-col gap-1.5">
-			for _, r := range m.BotLadder {
-				<li class={ "rung", templ.KV("is-unplayed", !r.Played) }>
-					<span class="rung-glyph piece-glyph">{ r.Glyph }</span>
-					<span class="rung-name">{ r.Name }</span>
-					if r.Played {
-						<span class="rung-track">
-							@wdlBar(r.Bar)
-						</span>
-						<span class={ "rung-score", r.Class }>{ r.Score }</span>
-					} else {
-						<span class="rung-track"></span>
-						<span class="rung-score is-unplayed">—</span>
-					}
-				</li>
-			}
-		</ul>
-	</div>
+	</section>
 }
 
 // wdlBar is the shared proportional win/draw/loss mark. Segments are flex-grown
@@ -861,94 +779,13 @@ templ wdlBar(b WDLBar) {
 	</span>
 }
 
-// wdlLegend names the three colours once per card. Colour alone is never the
-// only channel: every bar sits beside its own W/D/L counts too.
-templ wdlLegend() {
-	<p class="wdl-legend">
-		<span class="wdl-key win"></span>Won
-		<span class="wdl-key draw"></span>Drew
-		<span class="wdl-key loss"></span>Lost
-	</p>
-}
-
-// recordRow renders one labeled W/D/L line. The bar between the label and the
-// counts is what lets the card fill a wide viewport with something worth
-// reading rather than a label stranded from its numbers.
-templ recordRow(label string, r RecordView) {
-	<div class="record-row">
-		<span class="record-label">{ label }</span>
-		<span class="record-track">
-			@wdlBar(r.Bar)
-		</span>
-		<span class={ "record-rate", r.RateClass }>{ r.Rate }</span>
-		<span class="record-wdl">
-			<span class="record-win">{ r.Wins }</span>
-			<span class="record-sep">/</span>
-			<span class="record-draw">{ r.Draws }</span>
-			<span class="record-sep">/</span>
-			<span class="record-loss">{ r.Losses }</span>
-		</span>
-		<span class="record-total">{ r.Games } games</span>
-	</div>
-}
-
-// profileGames is the recent-games list, each row linking into the archive.
-templ profileGames(m ProfileModel) {
-	<div class="card mb-3">
-		<h2 class="stat-title">Recent games</h2>
-		if len(m.Games) == 0 {
-			@statPlaceholder(StatPlaceholder{
-				Copy: "Finished games show here, newest first, each linking to a replay.",
-			})
-		} else {
-			<ul class="mt-3 flex flex-col gap-1">
-				for _, g := range m.Games {
-					<li>
-						<a href={ templ.SafeURL(g.URL) } class="game-row">
-							<span class="game-outcome">
-								<span class={ "game-result " + g.Class }>{ g.Result }</span>
-								if g.Ending != "" {
-									<span class="game-ending">{ g.Ending }</span>
-								}
-							</span>
-							<span class="game-opponent">
-								if g.OppTitle != "" {
-									<span class="player-title">{ g.OppTitle }</span>
-								}
-								if g.OppGlyph != "" {
-									<span class="piece-glyph">{ g.OppGlyph }</span>
-								}
-								{ g.Opponent }
-								if g.OppRating != "" {
-									<span class="game-opp-rating">{ g.OppRating }</span>
-								}
-							</span>
-							// the metadata sits together at the right, so widening the card
-							// stretches the opponent column rather than scattering five
-							// separate fields across the row
-							<span class="game-meta">
-								<span class="game-variant">{ g.Variant }</span>
-								<span class="game-mode">{ g.Mode }</span>
-								if g.Delta != "" {
-									<span class={ "game-delta", g.DeltaClass }>{ g.Delta }</span>
-								}
-								<span class="game-when">{ g.When }</span>
-							</span>
-						</a>
-					</li>
-				}
-			</ul>
-		}
-	</div>
-}
-
 // modBar is the moderation control panel, rendered only for a viewer who may
 // moderate this account. Its forms are wired by lio-mod.js against /api/mod.
 // Every control requires a reason: the audit log is the accountability model
 // for the tools, and an unexplained action is not one other moderators can
 // review.
 templ modBar(m ProfileModel) {
-	<div class="card mb-3 mod-bar">
+	<div class="card mod-bar md:col-span-12">
 		if m.Mod.IsSelf {
 			<p class="text-xs font-semibold uppercase tracking-wider text-warn">⚑ Your account</p>
 			<p class="mt-1 text-xs text-fg-subtle">
@@ -977,11 +814,11 @@ templ modBar(m ProfileModel) {
 					</select>
 				</label>
 				<button
-						type="button"
-						class="btn btn-ghost"
-						data-mod-action="title"
-						data-effect="Shows beside their name everywhere it renders. Reversible at any time."
-					>Set title</button>
+					type="button"
+					class="btn btn-ghost"
+					data-mod-action="title"
+					data-effect="Shows beside their name everywhere it renders. Reversible at any time."
+				>Set title</button>
 			</div>
 			if m.Mod.CanSetRole {
 				<div class="flex flex-wrap items-end gap-2">
@@ -994,11 +831,11 @@ templ modBar(m ProfileModel) {
 						</select>
 					</label>
 					<button
-							type="button"
-							class="btn btn-ghost"
-							data-mod-action="role"
-							data-effect="Changes what this account is allowed to do, and logs it out so the new role takes effect immediately."
-						>Set role</button>
+						type="button"
+						class="btn btn-ghost"
+						data-mod-action="role"
+						data-effect="Changes what this account is allowed to do, and logs it out so the new role takes effect immediately."
+					>Set role</button>
 				</div>
 			}
 			<div class="flex flex-wrap items-end gap-2">
@@ -1007,11 +844,11 @@ templ modBar(m ProfileModel) {
 					<input class="auth-input" name="username" type="text" minlength="3" maxlength="20" placeholder="Forced rename"/>
 				</label>
 				<button
-						type="button"
-						class="btn btn-ghost"
-						data-mod-action="rename"
-						data-effect="Their old name stops resolving. Archived games keep showing the name they played under."
-					>Rename</button>
+					type="button"
+					class="btn btn-ghost"
+					data-mod-action="rename"
+					data-effect="Their old name stops resolving. Archived games keep showing the name they played under."
+				>Rename</button>
 			</div>
 			if m.Mod.Banned {
 				<div class="mod-ban-state">
@@ -1020,12 +857,12 @@ templ modBar(m ProfileModel) {
 						<p class="text-sm text-fg-muted">{ m.Mod.BanReason }</p>
 					}
 					<button
-							type="button"
-							class="btn btn-ghost mt-2"
-							data-mod-action="unban"
-							data-confirm="Lift the ban"
-							data-effect="They can log in again. Any game the ban forfeited stays forfeited."
-						>Lift ban</button>
+						type="button"
+						class="btn btn-ghost mt-2"
+						data-mod-action="unban"
+						data-confirm="Lift the ban"
+						data-effect="They can log in again. Any game the ban forfeited stays forfeited."
+					>Lift ban</button>
 				</div>
 			} else if m.Mod.CanBan {
 				<div class="flex flex-wrap items-end gap-2">
@@ -1039,11 +876,11 @@ templ modBar(m ProfileModel) {
 						</select>
 					</label>
 					<button
-							type="button"
-							class="btn btn-danger"
-							data-mod-action="ban"
-							data-effect="Ends any game in progress as a forfeit, logs them out everywhere, and blocks logging in. It does not stop them playing as a guest."
-						>Ban account</button>
+						type="button"
+						class="btn btn-danger"
+						data-mod-action="ban"
+						data-effect="Ends any game in progress as a forfeit, logs them out everywhere, and blocks logging in. It does not stop them playing as a guest."
+					>Ban account</button>
 				</div>
 			}
 		</form>

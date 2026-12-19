@@ -27,8 +27,8 @@ func TestNewFormationsSeatOrientation(t *testing.T) {
 	if !ok || len(asWhite.Mine) != 1 || asWhite.Mine[0].Name != white {
 		t.Fatalf("as White, mine = %+v, want %q", asWhite.Mine, white)
 	}
-	if asWhite.Theirs[0].Name != black {
-		t.Errorf("as White, theirs = %q, want %q", asWhite.Theirs[0].Name, black)
+	if asWhite.Best[0].Them != black {
+		t.Errorf("as White, theirs = %q, want %q", asWhite.Best[0].Them, black)
 	}
 
 	// the identical position from the other seat swaps which name is the
@@ -37,8 +37,8 @@ func TestNewFormationsSeatOrientation(t *testing.T) {
 	if asBlack.Mine[0].Name != black {
 		t.Errorf("as Black, mine = %q, want %q", asBlack.Mine[0].Name, black)
 	}
-	if asBlack.Theirs[0].Name != white {
-		t.Errorf("as Black, theirs = %q, want %q", asBlack.Theirs[0].Name, white)
+	if asBlack.Best[0].Them != white {
+		t.Errorf("as Black, theirs = %q, want %q", asBlack.Best[0].Them, white)
 	}
 }
 
@@ -114,11 +114,13 @@ func TestMatchupsDoNotOverlap(t *testing.T) {
 // uses, so the test cannot drift from the naming table.
 func formationNamesOf(t *testing.T, ofen string) (white, black, matchup string, ok bool) {
 	t.Helper()
-	v := NewFormations([]db.FormationRecord{formRec(ofen, true, 1, 1, 0, 0)})
-	if len(v.Mine) == 0 || len(v.Theirs) == 0 {
+	// enough games for the matchup to qualify, which is where the opposing
+	// formation's name is carried
+	v := NewFormations([]db.FormationRecord{formRec(ofen, true, minFormationGames, minFormationGames, 0, 0)})
+	if len(v.Mine) == 0 || len(v.Best) == 0 {
 		t.Fatalf("%q did not resolve to formations", ofen)
 	}
-	return v.Mine[0].Name, v.Theirs[0].Name, "", true
+	return v.Mine[0].Name, v.Best[0].Them, v.Best[0].Name, true
 }
 
 // TestMatchupsSeparateSeats locks the fix for a real bug: a matchup name denotes
@@ -173,7 +175,10 @@ func TestMatchupOrientation(t *testing.T) {
 	if m.Mine != asBlack.Mine[0].Name {
 		t.Errorf("matchup Mine = %q but formation list says %q", m.Mine, asBlack.Mine[0].Name)
 	}
-	if m.Them != asBlack.Theirs[0].Name {
-		t.Errorf("matchup Them = %q but faced list says %q", m.Them, asBlack.Theirs[0].Name)
+	// Them is the opponent's — the white side, which is the account's own
+	// formation when the same position is played from the other seat
+	white, _, _, _ := formationNamesOf(t, stdOFEN)
+	if m.Them != white {
+		t.Errorf("matchup Them = %q, want the white formation %q", m.Them, white)
 	}
 }

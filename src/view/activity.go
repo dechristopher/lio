@@ -8,8 +8,8 @@ import (
 	"github.com/dechristopher/lio/engine"
 )
 
-// Activity & social (arch/PROFILE_STATS.md Phase 5): the year heatmap, the
-// accounts played most, and the bot ladder as a progression.
+// Activity & social (arch/PROFILE_STATS.md): the year heatmap, the accounts
+// played most, and the bot ladder as a progression.
 
 // activityWeeks is how many columns the heatmap spans — a year plus the partial
 // week at each end.
@@ -25,34 +25,22 @@ const monthLabelGap = 3
 // distinguish shades that differ by a few percent.
 const activityLevels = 4
 
-// The win-rate ramp is diverging: two hues either side of a neutral middle,
-// never a rainbow. rateMid is the even-scoring step, which must be the grey one
-// — a diverging scale with a hue at its midpoint implies a third category.
-const (
-	rateLevels = 4
-	rateMid    = 2
-)
-
-// ActivityDayView is one cell of the heatmap. It carries both ramps, because
-// the toggle swaps which one the stylesheet reads rather than re-rendering:
-// switching a year of cells should not cost a round trip.
+// ActivityDayView is one cell of the heatmap.
+//
+// It carries one ramp: how much was played. A second, win-rate colouring used
+// to ship on every cell behind a toggle. It was cut in the 2026-12 redesign:
+// how well someone played on a given Tuesday is the least actionable figure the
+// page had, and the toggle was one more control on a page with too many.
 type ActivityDayView struct {
-	// Level is 0 (no games) to activityLevels — how much was played, a
-	// sequential ramp in one hue.
+	// Level is 0 (no games) to activityLevels — a sequential ramp in one hue.
 	Level int
-	// Rate is the diverging ramp: how *well* the day went. 0 is loss-heavy,
-	// rateMid is even, rateLevels is win-heavy. Only meaningful when Level > 0.
-	Rate int
 	// Future marks a cell after today. The calendar starts on a week boundary,
 	// so the final column usually runs past the current day; those cells render
 	// as holes rather than as zero-activity days the account never had.
 	Future bool
-	// Label is the accessible/native description; When, Games and Score feed the
-	// custom tooltip.
+	// Label is the accessible/native description, which the custom tooltip
+	// also shows.
 	Label string
-	When  string // "4 Mar 2026"
-	Games string // "3 games"
-	Score string // "0.67", empty on a day with no games
 }
 
 // ActivityWeekView is one column: seven days, Sunday first.
@@ -75,10 +63,9 @@ type ActivityView struct {
 	Months []ActivityMonthView
 	// Total / Days summarise the window: how many games, across how many days
 	// the account actually played.
-	Total   string
-	Days    string
-	Busiest string
-	Show    bool
+	Total string
+	Days  string
+	Show  bool
 }
 
 // NewActivityView lays a year of per-day counts onto a week grid.
@@ -95,10 +82,10 @@ func NewActivityView(days []db.ActivityDay, now time.Time) ActivityView {
 	}
 	v.Show = true
 
-	byDay := make(map[string]db.Record, len(days))
+	byDay := make(map[string]int64, len(days))
 	var total, busiest int64
 	for _, d := range days {
-		byDay[dayKey(d.Day)] = d.Record
+		byDay[dayKey(d.Day)] = d.Games
 		total += d.Games
 		if d.Games > busiest {
 			busiest = d.Games
@@ -106,7 +93,6 @@ func NewActivityView(days []db.ActivityDay, now time.Time) ActivityView {
 	}
 	v.Total = plural(total, "game", "games")
 	v.Days = plural(int64(len(days)), "day", "days")
-	v.Busiest = "busiest day " + plural(busiest, "game", "games")
 
 	today := now.UTC().Truncate(24 * time.Hour)
 	// walk back to the Sunday that starts the first column
@@ -120,15 +106,9 @@ func NewActivityView(days []db.ActivityDay, now time.Time) ActivityView {
 			date := start.AddDate(0, 0, w*7+d)
 			cell := ActivityDayView{Future: date.After(today)}
 			if !cell.Future {
-				rec := byDay[dayKey(date)]
-				cell.Level = densityLevel(rec.Games, busiest)
-				cell.Rate = rateLevel(rec)
-				cell.Label = activityLabel(rec.Games, date)
-				cell.When = date.Format("2 Jan 2006")
-				if rec.Games > 0 {
-					cell.Games = plural(rec.Games, "game", "games")
-					cell.Score = ScoreRate(rec)
-				}
+				games := byDay[dayKey(date)]
+				cell.Level = densityLevel(games, busiest)
+				cell.Label = activityLabel(games, date)
 			}
 			week.Days[d] = cell
 		}
@@ -172,60 +152,6 @@ func densityLevel(games, busiest int64) int {
 	return lvl
 }
 
-// rateLevel buckets a day's scoring rate onto the diverging ramp. A day with no
-// games has no rate at all and sits at the neutral middle, where the volume ramp
-// renders it as empty anyway.
-//
-// The bands are deliberately narrow around even: 0.45–0.55 reads as neutral, so
-// a day split 1-1 is not painted as a good or a bad one.
-func rateLevel(r db.Record) int {
-	if r.Games == 0 {
-		return rateMid
-	}
-	rate := (float64(r.Wins) + 0.5*float64(r.Draws)) / float64(r.Games)
-	switch {
-	case rate < 0.25:
-		return 0
-	case rate < 0.45:
-		return 1
-	case rate <= 0.55:
-		return rateMid
-	case rate <= 0.75:
-		return 3
-	default:
-		return rateLevels
-	}
-}
-
-// ScoreRate renders a record as an average scoring rate — points per game, where
-// a win is 1 and a draw is a half. "0.65" rather than "65%": this is a rate per
-// game, the same figure a scoreboard reports, and a percentage invites reading
-// it as a win *percentage*, which it is not.
-func ScoreRate(r db.Record) string {
-	if r.Games == 0 {
-		return ""
-	}
-	pts := float64(r.Wins) + 0.5*float64(r.Draws)
-	return strconv.FormatFloat(pts/float64(r.Games), 'f', 2, 64)
-}
-
-// RateClass tints a scoring rate: above even is a win, below it a loss, and
-// exactly even is neutral rather than being rounded into one of them.
-func RateClass(r db.Record) string {
-	if r.Games == 0 {
-		return ""
-	}
-	pts := float64(r.Wins) + 0.5*float64(r.Draws)
-	switch rate := pts / float64(r.Games); {
-	case rate > 0.5:
-		return "win"
-	case rate < 0.5:
-		return "loss"
-	default:
-		return "draw"
-	}
-}
-
 // activityLabel is a cell's hover text. A day with no games still gets one, so
 // pointing anywhere on the grid answers rather than staying silent.
 func activityLabel(games int64, date time.Time) string {
@@ -241,16 +167,13 @@ func dayKey(t time.Time) string {
 	return t.UTC().Format("2006-01-02")
 }
 
-// OpponentView is one row of the most-played list.
+// OpponentView is one entry of the rivals list: an account this one has played
+// most, with the record between them.
 type OpponentView struct {
 	Username string
 	Title    string
 	URL      string
 	RecordView
-	Bar WDLBar
-	// Score is the average scoring rate against them ("0.65"), Class its tint.
-	Score string
-	Class string
 }
 
 // NewOpponents renders the most-played opponents.
@@ -262,9 +185,22 @@ func NewOpponents(rows []db.OpponentRecord) []OpponentView {
 			Title:      r.TitleCode,
 			URL:        "/@/" + r.Username,
 			RecordView: NewRecordView(r.Record),
-			Bar:        NewWDLBar(r.Record),
-			Score:      ScoreRate(r.Record),
-			Class:      RateClass(r.Record),
+		})
+	}
+	return out
+}
+
+// rivalRows renders the rivals list as rows.
+func rivalRows(os []OpponentView) []RailRow {
+	out := make([]RailRow, 0, len(os))
+	for _, o := range os {
+		out = append(out, RailRow{
+			Name:   o.Username,
+			Title:  o.Title,
+			URL:    o.URL,
+			Sub:    pluralGames(int(o.Bar.Games)),
+			Bar:    o.Bar,
+			Figure: o.ScorePct,
 		})
 	}
 	return out
@@ -272,14 +208,11 @@ func NewOpponents(rows []db.OpponentRecord) []OpponentView {
 
 // BotRungView is one step of the bot ladder.
 type BotRungView struct {
+	// Key is the persona's form value, what a "play this bot" button posts.
+	Key   string
 	Name  string
 	Glyph string
 	RecordView
-	Bar WDLBar
-	// Score is the average scoring rate against this persona ("0.42"); empty
-	// when it has never played one. Class is its tint.
-	Score string
-	Class string
 	// Beaten marks a rung the account has won at least one game on. The ladder
 	// is a progression, so "have I ever taken one off this bot" is the question
 	// it answers — not a win rate, which the score already gives.
@@ -300,20 +233,71 @@ func NewBotLadder(bots []BotRecordView) []BotRungView {
 	}
 	out := make([]BotRungView, 0, len(engine.Personas))
 	for _, p := range engine.Personas {
-		rung := BotRungView{Name: p.Name, Glyph: p.Glyph}
+		rung := BotRungView{Key: p.Key, Name: p.Name, Glyph: p.Glyph}
 		if b, ok := byName[p.Name]; ok {
-			rung.RecordView = b.RecordView
-			rung.Bar = b.Bar
-			rung.Played = b.Bar.Games > 0
-			rung.Beaten = b.Bar.Wins > 0
-			rec := db.Record{
+			// rebuilt from the raw counts the bar carries, so the score and
+			// the bar beside it cannot come from two different tallies
+			rung.RecordView = NewRecordView(db.Record{
 				Games: b.Bar.Games, Wins: b.Bar.Wins,
 				Draws: b.Bar.Draws, Losses: b.Bar.Losses,
-			}
-			rung.Score = ScoreRate(rec)
-			rung.Class = RateClass(rec)
+			})
+			rung.Played = b.Bar.Games > 0
+			rung.Beaten = b.Bar.Wins > 0
 		}
 		out = append(out, rung)
+	}
+	return out
+}
+
+// NextRung is the climb's next step: the weakest persona the account has not
+// beaten yet. False when every rung has been beaten, which the card then says.
+func NextRung(ladder []BotRungView) (BotRungView, bool) {
+	for _, r := range ladder {
+		if !r.Beaten {
+			return r, true
+		}
+	}
+	return BotRungView{}, false
+}
+
+// BeatenCount is how many rungs have been beaten, for the card's summary.
+func BeatenCount(ladder []BotRungView) int {
+	n := 0
+	for _, r := range ladder {
+		if r.Beaten {
+			n++
+		}
+	}
+	return n
+}
+
+// LadderPlayed reports whether the account has played any bot at all.
+func LadderPlayed(ladder []BotRungView) bool {
+	for _, r := range ladder {
+		if r.Played {
+			return true
+		}
+	}
+	return false
+}
+
+// ladderRows renders the bot ladder as rows.
+func ladderRows(ladder []BotRungView) []RailRow {
+	out := make([]RailRow, 0, len(ladder))
+	for _, r := range ladder {
+		row := RailRow{
+			Name:   r.Name,
+			Glyph:  r.Glyph,
+			Bar:    r.Bar,
+			Figure: r.ScorePct,
+			Beaten: r.Beaten,
+			Dim:    !r.Played,
+			Sub:    "Not played yet",
+		}
+		if r.Played {
+			row.Sub = pluralGames(int(r.Bar.Games))
+		}
+		out = append(out, row)
 	}
 	return out
 }

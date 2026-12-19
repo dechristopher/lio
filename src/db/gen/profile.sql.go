@@ -138,65 +138,6 @@ func (q *Queries) ListGamesForUserID(ctx context.Context, arg ListGamesForUserID
 	return items, nil
 }
 
-const profileByVariant = `-- name: ProfileByVariant :many
-WITH mine AS (
-    SELECT variant_name, variant_group,
-           (CASE WHEN outcome = '1/2-1/2' THEN 0.5
-                 WHEN outcome = (CASE WHEN white_user_id IS NOT DISTINCT FROM $1
-                                          THEN '1-0' ELSE '0-1' END) THEN 1
-                 ELSE 0 END) AS score
-    FROM games
-    WHERE white_user_id = $1
-       OR black_user_id = $1
-)
-SELECT variant_name, variant_group,
-       count(*)                            AS games,
-       count(*) FILTER (WHERE score = 1)   AS wins,
-       count(*) FILTER (WHERE score = 0.5) AS draws,
-       count(*) FILTER (WHERE score = 0)   AS losses
-FROM mine
-GROUP BY variant_name, variant_group
-ORDER BY count(*) DESC, variant_name
-`
-
-type ProfileByVariantRow struct {
-	VariantName  string
-	VariantGroup string
-	Games        int64
-	Wins         int64
-	Draws        int64
-	Losses       int64
-}
-
-// The same record split by time control, which is how a player actually thinks
-// about their results. Ordered by volume so the page leads with what they play.
-func (q *Queries) ProfileByVariant(ctx context.Context, whiteUserID *int64) ([]ProfileByVariantRow, error) {
-	rows, err := q.db.Query(ctx, profileByVariant, whiteUserID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ProfileByVariantRow
-	for rows.Next() {
-		var i ProfileByVariantRow
-		if err := rows.Scan(
-			&i.VariantName,
-			&i.VariantGroup,
-			&i.Games,
-			&i.Wins,
-			&i.Draws,
-			&i.Losses,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const profileTotals = `-- name: ProfileTotals :one
 WITH mine AS (
     SELECT start_ts, end_ts,

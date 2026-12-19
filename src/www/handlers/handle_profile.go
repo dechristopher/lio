@@ -26,13 +26,13 @@ import (
 // /:id and /:id/:num room wildcards, or "@" is captured as a room id and the
 // username as a game ordinal (the same trap /game/:uuid documents).
 
-// recentGamesShown bounds the recent-games list. Deep history lives in the
-// archive; this is a glance, not a paginated log.
+// recentGamesShown bounds the games the recent-matches list is folded from.
+// Deep history lives in the archive; this is a glance, not a paginated log.
 const recentGamesShown = 20
 
-// opponentsShown bounds the most-played list. Enough to show who someone
-// actually plays, short of becoming a directory.
-const opponentsShown = 8
+// opponentsShown bounds the rivals list. Enough to show who someone actually
+// plays, short of becoming a directory in a narrow side column.
+const opponentsShown = 5
 
 // modHistoryShown bounds the per-account moderation history in the mod bar.
 const modHistoryShown = 20
@@ -143,20 +143,6 @@ func fillProfileStats(m *view.ProfileModel, userID int64) {
 		return nil
 	})
 	g.Go(func() error {
-		if variants, err := db.VariantRecordsForUser(userID); err == nil {
-			for _, v := range variants {
-				m.Variants = append(m.Variants, view.VariantRecordView{
-					Name: v.Name,
-					// speed class, not the stored "deploy" group — see the note
-					// in profileGameView
-					Group:      pools.SpeedFor(v.Name, v.Group),
-					RecordView: view.NewRecordView(v.Record),
-				})
-			}
-		}
-		return nil
-	})
-	g.Go(func() error {
 		if bots, err := db.BotRecordsForUser(userID); err == nil {
 			for _, b := range bots {
 				m.Bots = append(m.Bots, view.BotRecordView{
@@ -173,7 +159,7 @@ func fillProfileStats(m *view.ProfileModel, userID int64) {
 	})
 	// One game past the display limit is fetched but never rendered. It answers
 	// exactly one question: does the oldest shown match continue past the window?
-	// Without it the form strip would have to guess whether its first group is
+	// Without it the matches list would have to guess whether its oldest row is
 	// complete, and a match score is not a thing to guess at.
 	var olderRoomID string
 	g.Go(func() error {
@@ -193,18 +179,6 @@ func fillProfileStats(m *view.ProfileModel, userID int64) {
 	g.Go(func() error {
 		if colors, err := db.ColorSplitForUser(userID); err == nil {
 			m.Colors = view.NewColorSplits(colors)
-		}
-		return nil
-	})
-	g.Go(func() error {
-		if endings, err := db.EndingsForUser(userID); err == nil {
-			m.Endings = view.NewEndings(endings)
-		}
-		return nil
-	})
-	g.Go(func() error {
-		if lengths, err := db.LengthsForUser(userID); err == nil {
-			m.Lengths = view.NewLengths(lengths)
 		}
 		return nil
 	})
@@ -246,10 +220,10 @@ func fillProfileStats(m *view.ProfileModel, userID int64) {
 	// happened to return.
 	m.BotLadder = view.NewBotLadder(m.Bots)
 
-	// The form strip is derived, not queried: it reuses the games list above, so
-	// it can never disagree with the rows rendered under it. That makes it
-	// ordering-dependent, hence after Wait rather than in a leg of its own.
-	m.Form = view.NewFormGroups(m.Games, olderRoomID)
+	// The matches list is derived, not queried: it folds the games loaded above,
+	// which makes it ordering-dependent, hence after Wait rather than in a leg of
+	// its own.
+	m.Matches = view.NewRecentMatches(m.Games, olderRoomID)
 }
 
 // profileGameView renders one archived game for the recent-games list.
@@ -273,6 +247,7 @@ func profileGameView(g db.ProfileGame) view.ProfileGameView {
 	}
 	v := view.ProfileGameView{
 		RoomID: g.RoomID,
+		Index:  int(g.GameIndex),
 		URL:    archiveURL(g),
 		When:   view.RelativeDay(g.Start),
 		// the speed class, never the stored group: every game here is deploy
@@ -292,6 +267,7 @@ func profileGameView(g db.ProfileGame) view.ProfileGameView {
 	if g.Rated {
 		v.OppRating = g.OppRating
 		v.Delta, v.DeltaClass = view.RatingDelta(g.Delta)
+		v.Change = g.Delta
 	}
 	return v
 }

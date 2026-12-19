@@ -106,63 +106,6 @@ func ColorSplitForUser(userID int64) ([]ColorRecord, error) {
 	return out, nil
 }
 
-// EndingRecord is how often the account's games ended one way, and how those
-// games went for them. Reason is the DB-canonical method token.
-type EndingRecord struct {
-	Reason string
-	Record
-}
-
-// EndingsForUser returns the account's games grouped by how they finished,
-// busiest first.
-func EndingsForUser(userID int64) ([]EndingRecord, error) {
-	if Pool == nil {
-		return nil, nil
-	}
-	ctx, cancel := Ctx()
-	defer cancel()
-	rows, err := gen.New(Pool).ProfileEndings(ctx, &userID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]EndingRecord, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, EndingRecord{
-			Reason: r.Reason,
-			Record: Record{Games: r.Games, Wins: r.Wins, Draws: r.Draws, Losses: r.Losses},
-		})
-	}
-	return out, nil
-}
-
-// LengthRecord is how many of the account's games ran to a given ply count.
-type LengthRecord struct {
-	Plies int
-	Record
-}
-
-// LengthsForUser returns the account's games grouped by length in plies,
-// shortest first.
-func LengthsForUser(userID int64) ([]LengthRecord, error) {
-	if Pool == nil {
-		return nil, nil
-	}
-	ctx, cancel := Ctx()
-	defer cancel()
-	rows, err := gen.New(Pool).ProfileLengths(ctx, &userID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]LengthRecord, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, LengthRecord{
-			Plies:  int(r.Plies),
-			Record: Record{Games: r.Games, Wins: r.Wins, Draws: r.Draws, Losses: r.Losses},
-		})
-	}
-	return out, nil
-}
-
 // Streaks is the account's current run of identical results and its best-ever
 // winning run.
 type Streaks struct {

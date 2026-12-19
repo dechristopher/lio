@@ -238,3 +238,49 @@ func TestRatingChartActivePrefersPlottable(t *testing.T) {
 		t.Error("the first plottable category should be active")
 	}
 }
+
+// TestRatingChartLeadsWithMainControl locks which curve the page opens on: the
+// player's main time control, by games played among settled ratings. The old
+// rule took the first plottable category in time-control order, which opened
+// most profiles on five provisional bullet games beside hundreds of rapid ones.
+func TestRatingChartLeadsWithMainControl(t *testing.T) {
+	two := func(cat string, a, b int) db.RatingSeries {
+		return db.RatingSeries{Category: cat, Points: []db.RatingPoint{
+			day(chartNow, 3, a, false), day(chartNow, 2, b, false),
+		}}
+	}
+	hist := []db.RatingSeries{
+		two("quarter-zero-bullet-deploy", 1500, 1520),
+		two("one-two-rapid-deploy", 1500, 1600),
+		two("three-five-rapid-deploy", 1500, 1700),
+	}
+	cur := []RatingView{
+		NewRatingView("quarter-zero-bullet-deploy", "1527?", 5), // provisional
+		NewRatingView("one-two-rapid-deploy", "1664", 34),
+		NewRatingView("three-five-rapid-deploy", "1726", 48),
+	}
+	charts := NewRatingCharts(hist, cur, chartNow)
+	for i, c := range charts {
+		if want := i == 2; c.Active != want {
+			t.Errorf("%s active = %v, want %v", c.Category, c.Active, want)
+		}
+	}
+
+	// a settled rating outranks a provisional one with more games: the title
+	// would not quote an unsettled number, so the curve does not lead with one
+	cur[0] = NewRatingView("quarter-zero-bullet-deploy", "1527?", 90)
+	charts = NewRatingCharts(hist, cur, chartNow)
+	if charts[0].Active || !charts[2].Active {
+		t.Error("a provisional category should not lead over a settled one")
+	}
+
+	// all provisional: most games leads
+	for i := range cur {
+		cur[i].Rating += "?"
+	}
+	cur[0].Rating = "1527?"
+	charts = NewRatingCharts(hist, cur, chartNow)
+	if !charts[0].Active {
+		t.Error("among provisional ratings, the most-played should lead")
+	}
+}
