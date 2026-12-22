@@ -14,14 +14,20 @@ var errUnreachable = errors.New("fiber: unreachable code, please create an issue
 // General errors
 var (
 	ErrGracefulTimeout = errors.New("shutdown: graceful timeout has been reached, exiting")
-	// ErrNotRunning indicates that a Shutdown method was called when the server was not running.
+	// ErrNotRunning indicates that a Shutdown method was called on an App without a server, one
+	// that New did not create. An app that does not serve yet is no error: see App.Shutdown.
 	ErrNotRunning = errors.New("shutdown: server is not running")
-	// ErrHandlerExited is returned by App.Test if a handler panics or calls runtime.Goexit().
+	// ErrHandlerExited is returned by App.Test, and reported by fibertest.Benchmark, if a handler calls runtime.Goexit(), as t.Fatal or b.Fatal in a handler does.
 	ErrHandlerExited = errors.New("runtime.Goexit() called in handler or server panic")
 	// ErrNoViewEngineConfigured indicates that a helper requiring a view engine was invoked without one configured.
 	ErrNoViewEngineConfigured = errors.New("fiber: no view engine configured")
 	// ErrAutoCertWithCertFile indicates AutoCertManager cannot be used with CertFile/CertKeyFile.
 	ErrAutoCertWithCertFile = errors.New("tls: AutoCertManager cannot be combined with CertFile/CertKeyFile")
+	// ErrRouteNotRepresentable indicates a route whose path no relative URL can
+	// name, so Route.URL, GetRouteURL and Redirect().Route cannot compose one.
+	// A path starting with two or more slashes is such a route: the URL that
+	// would reach it opens an authority instead.
+	ErrRouteNotRepresentable = errors.New("router: route path cannot be expressed as a relative URL")
 )
 
 // Fiber redirection errors
@@ -31,11 +37,20 @@ var (
 
 // Range errors
 var (
-	ErrRangeMalformed     = errors.New("range: malformed range header string")
+	// ErrRangeMalformed is returned for a syntactically invalid Range header,
+	// which RFC 9110 Section 14.2 allows a server to reject; it carries a
+	// 400 Bad Request status so propagating it does not surface as a 500.
+	ErrRangeMalformed = NewError(StatusBadRequest, "range: malformed range header string")
+	// ErrRangeUnsupported is returned for a Range header whose range unit is
+	// not "bytes". RFC 9110 Section 14.2 requires an origin server to IGNORE
+	// a Range header field with a range unit it does not understand, so
+	// callers receiving this error should serve the full representation
+	// instead of returning an error response. It still carries a
+	// 400 Bad Request status as a safety net, so blind propagation does not
+	// surface as a 500.
+	ErrRangeUnsupported   = NewError(StatusBadRequest, "range: unsupported range unit")
 	ErrRangeTooLarge      = NewError(StatusRequestedRangeNotSatisfiable, "range: too many ranges")
 	ErrRangeUnsatisfiable = errors.New("range: unsatisfiable range")
-	// errRangeBound: empty/non-numeric range bound; control-flow only, never surfaced.
-	errRangeBound = errors.New("range: bound not parsable")
 )
 
 // Binder errors
@@ -89,4 +104,11 @@ var (
 	ErrFileOpen      = errors.New("file: failed to open file")
 	ErrFileRead      = errors.New("file: failed to read file")
 	ErrFileStore     = errors.New("file: failed to store file")
+)
+
+// Header errors
+var (
+	// ErrHeaderNotFound is returned by request header accessors that parse a
+	// value, to tell an absent header apart from one that failed to parse.
+	ErrHeaderNotFound = errors.New("header: field not present in the request")
 )

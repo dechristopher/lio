@@ -1,11 +1,15 @@
 package logger
 
 import (
+	"fmt"
 	"io"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/internal/bodystream"
+	"github.com/gofiber/fiber/v3/internal/logtemplate"
 	fiberlog "github.com/gofiber/fiber/v3/log"
 	"github.com/gofiber/utils/v2"
+	"github.com/valyala/bytebufferpool"
 )
 
 func methodColor(method string, colors *fiber.Colors) string {
@@ -55,17 +59,19 @@ type customLoggerWriter[T any] struct {
 
 // Write implements io.Writer and forwards the payload to the configured logger.
 func (cl *customLoggerWriter[T]) Write(p []byte) (int, error) {
+	// A copy: p is a pooled buffer the next request writes over, and a logger may keep the message.
+	msg := string(p)
 	switch cl.level {
 	case fiberlog.LevelTrace:
-		cl.loggerInstance.Trace(utils.UnsafeString(p))
+		cl.loggerInstance.Trace(msg)
 	case fiberlog.LevelDebug:
-		cl.loggerInstance.Debug(utils.UnsafeString(p))
+		cl.loggerInstance.Debug(msg)
 	case fiberlog.LevelInfo:
-		cl.loggerInstance.Info(utils.UnsafeString(p))
+		cl.loggerInstance.Info(msg)
 	case fiberlog.LevelWarn:
-		cl.loggerInstance.Warn(utils.UnsafeString(p))
+		cl.loggerInstance.Warn(msg)
 	case fiberlog.LevelError:
-		cl.loggerInstance.Error(utils.UnsafeString(p))
+		cl.loggerInstance.Error(msg)
 	default:
 		return 0, nil
 	}
@@ -92,4 +98,155 @@ func LoggerToWriter[T any](logger fiberlog.AllLogger[T], level fiberlog.Level) i
 		level:          level,
 		loggerInstance: logger,
 	}
+}
+
+// writeSanitized writes p to output with ASCII control bytes replaced by
+// spaces (tabs are preserved), so user-controlled values such as a request
+// body or a decoded query parameter cannot inject CR/LF and forge log lines.
+func writeSanitized(output Buffer, p []byte) (int, error) {
+	return logtemplate.WriteSanitized(output, p)
+}
+
+// bufferBodyStream bounds a streamed body before Body or FormValue would answer one past
+// BodyLimit 413 and so replace the response the handler already chose.
+func bufferBodyStream(c fiber.Ctx) error {
+	req := c.Request()
+	if !req.IsBodyStream() {
+		return nil
+	}
+	return bodystream.Buffer(req, c.App().Server().MaxRequestBodySize)
+}
+
+// writeSanitizedString is writeSanitized for strings. It also escapes `"` and `\`, so a value cannot end a
+// quoted field of the format, as in CombinedFormat or JSONFormat.
+func writeSanitizedString(output Buffer, s string) (int, error) {
+	idx := utils.IndexNonQuotable(s)
+	if idx == -1 {
+		return output.WriteString(s)
+	}
+	return writeEscaped(output, s, idx)
+}
+
+// writeEscaped is the slow path of writeSanitizedString from idx, the first byte to replace; split out so the
+// clean path carries no defer.
+func writeEscaped(output Buffer, s string, idx int) (int, error) {
+	b := bytebufferpool.Get()
+	defer bytebufferpool.Put(b)
+	b.B = append(b.B, s[:idx]...)
+	for i := idx; i < len(s); i++ {
+		switch ch := s[i]; {
+		case ch == '"' || ch == '\\':
+			b.B = append(b.B, '\\', ch)
+		case logtemplate.IsControlByte(ch):
+			b.B = append(b.B, ' ')
+		default:
+			b.B = append(b.B, ch)
+		}
+	}
+	return output.Write(b.B)
+}
+
+// writeColored writes value between the two color escapes. Both the sequences
+// and value are written verbatim: it backs the tags whose uncolored branch
+// also writes value unscrubbed, so wrapping it in color must not change what
+// reaches the log.
+func writeColored(output Buffer, color, value, reset string) (int, error) {
+	n, err := output.WriteString(color)
+	if err != nil {
+		return n, err
+	}
+	m, err := output.WriteString(value)
+	n += m
+	if err != nil {
+		return n, err
+	}
+	m, err = output.WriteString(reset)
+	return n + m, err
+}
+
+// writeColoredInt is writeColored for a decimal right-aligned to width.
+func writeColoredInt(output Buffer, color string, v, width int, reset string) (int, error) {
+	n, err := output.WriteString(color)
+	if err != nil {
+		return n, err
+	}
+	m, err := appendIntTag(output, v, width)
+	n += m
+	if err != nil {
+		return n, err
+	}
+	m, err = output.WriteString(reset)
+	return n + m, err
+}
+
+// writeSanitizedColored writes value between the two color escapes, scrubbing
+// only value. The color sequences are library-controlled and must reach the
+// output verbatim.
+func writeSanitizedColored(output Buffer, color, value, reset string) (int, error) {
+	n, err := output.WriteString(color)
+	if err != nil {
+		return n, err
+	}
+	m, err := writeSanitizedString(output, value)
+	n += m
+	if err != nil {
+		return n, err
+	}
+	m, err = output.WriteString(reset)
+	return n + m, err
+}
+
+// SanitizeValue returns s with ASCII control bytes replaced by spaces,
+// preserving horizontal tab. It is the control-byte scrubbing the built-in tags
+// apply to request-derived values, exported so that code taking one of the paths
+// that bypasses those tags can apply it too:
+//
+//   - a tag registered with RegisterTag, MustRegisterTag or RegisterContextTag
+//   - an entry in Config.CustomTags
+//   - a Config.LoggerFunc, which replaces the whole rendering pipeline
+//
+// Any of those can write a value that reached the handler percent-decoded — a
+// query parameter, a form field, a header — and an unscrubbed CR/LF there
+// forges an extra access-log line.
+//
+// Clean input, the overwhelmingly common case, is returned unchanged with no
+// allocation. Only ASCII controls are replaced; bytes at or above 0x80 pass
+// through, so a value that may carry C1 controls (U+0080–U+009F, including
+// NEL U+0085) needs its own handling.
+func SanitizeValue(s string) string {
+	return sanitizeLogValue(s)
+}
+
+// sanitizeLogValue returns s with ASCII control bytes replaced by spaces
+// (tabs preserved). It is the string-returning counterpart of
+// writeSanitizedString, for the default-format writer, which composes its line
+// with fmt.Fprintf and fixed-width padding rather than by writing tags into
+// the buffer. Clean input — the overwhelmingly common case — is returned
+// unchanged with no allocation.
+func sanitizeLogValue(s string) string {
+	idx := logtemplate.IndexControlByte(s)
+	if idx == -1 {
+		return s
+	}
+	return string(logtemplate.ScrubControls(s, idx))
+}
+
+// writeSanitizedValue renders v with %v and writes the scrubbed result.
+//
+// The rendering goes through a pooled scratch buffer because the bytes have to
+// be scrubbed before they reach output, and scrubbing in place afterwards is
+// not an option: Buffer is an interface, and an implementation whose Bytes()
+// returns a copy would silently skip the scrub. The pool keeps that
+// indirection allocation-free; it costs roughly 30ns over writing straight to
+// output, paid only by ${locals:} values that are neither string nor []byte.
+func writeSanitizedValue(output Buffer, v any) (int, error) {
+	b := bytebufferpool.Get()
+	defer bytebufferpool.Put(b)
+
+	// Called without assignment deliberately: the only error Fprintf can report
+	// is one from the writer, and bytebufferpool.ByteBuffer.Write always returns
+	// a nil error. The error that matters — a failed write to output — is the
+	// one returned below.
+	fmt.Fprintf(b, "%v", v)
+	return writeSanitizedString(output, utils.UnsafeString(b.B))
 }
