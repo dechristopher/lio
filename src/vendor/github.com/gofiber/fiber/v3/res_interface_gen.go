@@ -15,17 +15,58 @@ type Res interface {
 	App() *App
 	// Append the specified value to the HTTP response header field.
 	// If the header is not already set, it creates the header with the specified value.
+	// Empty values are skipped: a sender must not generate empty list elements
+	// (RFC 9110 Section 5.6.1.2).
+	// Members are compared byte-exactly, because some lists (Link, Cache-Control)
+	// are not all field names. For Vary field names, use Vary, which folds case.
 	Append(field string, values ...string)
+	// storedUnderOtherSpelling reports whether the field line Append or Vary read
+	// for key (existing) is stored under a spelling other than the one Set writes,
+	// as a lower-case name kept by DisableHeaderNormalizing is. Set only rewrites
+	// the first line stored under key's own spelling, so such a line, like the
+	// extra lines of a multi-line field, has to be removed with Del, which removes
+	// every spelling.
+	storedUnderOtherSpelling(key string, existing []byte) bool
+	// Add appends the value as a new field line, where Append folds values into one
+	// comma-separated line. The headers fasthttp keeps in a slot of their own are
+	// the exception: Content-Type, Content-Encoding, Content-Length, Connection and
+	// Server are replaced, and Transfer-Encoding and Date are ignored because fasthttp
+	// writes them itself. Set-Cookie is slotted too but does append, though Cookie
+	// builds that field value for you. Trailer accumulates, extending the announced set.
+	// A key that is not a token is logged and not added; see Set.
+	Add(key, val string)
 	// Attachment sets the HTTP response Content-Disposition header field to attachment.
 	Attachment(filename ...string)
 	// ClearCookie expires a specific cookie by key on the client side.
 	// If no key is provided it expires all cookies that came with the request.
+	//
+	// A client keeps a cookie under its name, domain and path, and replaces it only with one of the same three
+	// (RFC 6265 Section 5.3). The expiring cookie carries Path=/, the path Cookie sets when it is given none; without
+	// a Path attribute it would stand for the directory of the request path (Section 5.1.4) and leave that cookie in
+	// place. To expire a cookie set with another Path, or with a Domain, call Cookie with both and a past Expires.
 	ClearCookie(key ...string)
 	// RequestCtx returns *fasthttp.RequestCtx that carries a deadline
 	// a cancellation signal, and other values across API boundaries.
 	RequestCtx() *fasthttp.RequestCtx
 	// Cookie sets a cookie by passing a cookie struct.
+	//
+	// The argument is treated as read-only: the normalization this method applies
+	// (default Path, SessionOnly, and the Secure implied by SameSite=None or
+	// Partitioned) happens on a local copy, so a caller may reuse the same *Cookie
+	// template across requests.
 	Cookie(cookie *Cookie)
+	// GetCookie reads back a cookie this response is set to send, false when the
+	// name is unset or its value does not parse. Names are case-sensitive and a
+	// repeat resolves to the first. Writing the copy back through Cookie stamps
+	// Path=/ on a cookie that carried none, widening its scope — set Path first.
+	GetCookie(name string) (*Cookie, bool)
+	// GetCookies returns a copy of every cookie this response is set to send, in
+	// order, or nil when there are none. Repeated names are kept apart, and an
+	// unparsable one is skipped. For what the client sent, use Req.Cookies.
+	//
+	// Named for GetCookie beside it rather than Cookies, which would collide with
+	// Req.Cookies under a different signature and stop Ctx satisfying Res.
+	GetCookies() []*Cookie
 	// Download transfers the file from path as an attachment.
 	// Typically, browsers will prompt the user for download.
 	// By default, the Content-Disposition header filename= parameter is the filepath (this typically appears in the browser dialog).
@@ -49,6 +90,18 @@ type Res interface {
 	// For more flexible content negotiation, use Format.
 	// If the header is not specified or there is no proper format, text/plain is used.
 	AutoFormat(body any) error
+	// ContentLength returns what the Content-Length response header declares: a
+	// length a handler or upstream set, -1 for an unknown-length stream, 0 when
+	// none is declared. fasthttp fills it in on serialization; see also Res.Body.
+	ContentLength() int
+	// ContentType returns the Content-Type response header, the read side of Type.
+	// With none set it reports what would be sent: fasthttp's default, or "" under
+	// Config.DisableDefaultContentType. Only valid within the handler.
+	ContentType() string
+	// Del removes every field line stored under key, whatever case it is spelled in,
+	// and is a no-op for a header that was never set. Del(HeaderSetCookie) withdraws
+	// the pending cookies, where ClearCookie expires one in the client's jar.
+	Del(key string)
 	// Get (a.k.a. GetRespHeader) returns the HTTP response header specified by field.
 	// Field names are case-insensitive
 	// Returned value is only valid within the handler. Do not store any references.
@@ -79,13 +132,31 @@ type Res interface {
 	// JSONP sends a JSON response with JSONP support.
 	// This method is identical to JSON, except that it opts-in to JSONP callback support.
 	// By default, the callback name is simply callback.
+	//
+	// The callback name is reduced to a JavaScript member expression: everything
+	// outside [A-Za-z0-9_$.[]] is dropped. Callers routinely take the name straight
+	// from the query string, which is what JSONP is for, and the name lands
+	// verbatim in a same-origin text/javascript body — so an unfiltered one would
+	// let a request supply arbitrary script for the app's own origin.
 	JSONP(data any, callback ...string) error
 	// XML converts any interface or string to XML.
 	// This method also sets the content header to application/xml; charset=utf-8.
 	XML(data any) error
 	// Links joins the links followed by the property to populate the response's Link HTTP header field.
+	// Like Express, it adds to a Link header that is already set, such as the preload links
+	// SendEarlyHints writes, instead of replacing it.
+	//
+	// A link target is a URI reference between "<" and ">" (RFC 8288 Section 3), so what one cannot
+	// hold is percent-encoded as Location encodes it: a ">" would otherwise end the target early and
+	// leave the rest of the link to be read as its parameters.
 	Links(link ...string)
 	// Location sets the response Location HTTP header to the specified path parameter.
+	//
+	// The field value is a URI reference (RFC 9110 Section 10.2.2), which holds
+	// neither a control, a space, a non-ASCII byte nor any of "<> (RFC 3986
+	// Section 2). Those are percent-encoded, as a browser encodes them wherever
+	// they stand in a URL; the escapes path already has are kept, so an encoded URL
+	// is sent as it was given.
 	Location(path string)
 	// OriginalURL contains the original request URL.
 	// Returned value is only valid within the handler. Do not store any references.
@@ -106,8 +177,21 @@ type Res interface {
 	GetRouteURL(routeName string, params Map) (string, error)
 	// Render a template with data and sends a text/html response.
 	// We support the following engines: https://github.com/gofiber/template
+	// Render does not modify bind, so a Map may be reused across requests.
 	Render(name string, bind any, layouts ...string) error
 	renderExtensions(bind any)
+	// Body returns the response body buffered so far, or nil for a streamed one,
+	// which draining would de-stream; Written tells those apart. The buffer is live,
+	// so writing to it writes to the response, and the next write voids it.
+	Body() []byte
+	// ResetBody discards the response body, keeping the status and headers.
+	// Use it before replacing a partially written body — an error page over a
+	// half-rendered view, a cached body over a fresh one.
+	ResetBody()
+	// Written reports whether anything has been written to the response body, so a
+	// handler that produced one can be told from a handler that did not. A stream
+	// counts without being drained; a status or header alone does not.
+	Written() bool
 	// Send sets the HTTP response body without copying it.
 	// From this point onward the body argument must not be changed.
 	Send(body []byte) error
@@ -127,6 +211,10 @@ type Res interface {
 	// The Content-Type response HTTP header field is set based on the file's extension.
 	// If the file extension is missing or invalid, the Content-Type is detected from the file's format.
 	SendFile(file string, config ...SendFile) error
+	// NoContent replies 204 No Content. SendStatus already discards the body; this
+	// drops the Content-Type too, since RFC 9110 Section 6.4.1 gives a 204 no
+	// content to describe. SendStatus(204) keeps it, so the two differ.
+	NoContent() error
 	// SendStatus sets the HTTP status code and if the response body is empty,
 	// it sets the correct status message in the body.
 	SendStatus(status int) error
@@ -138,15 +226,28 @@ type Res interface {
 	// SendStreamWriter sets response body stream writer
 	SendStreamWriter(streamWriter func(*bufio.Writer)) error
 	// Set sets the response's HTTP header field to the specified key, value.
+	// A field name is a token (RFC 9110 Section 5.1), so a key that is not one, such
+	// as an empty key or one that holds a space, a colon or a non-ASCII byte, names
+	// no field: the line fasthttp would write under it is malformed. Such a key is
+	// logged and not set, as Add and Append leave it.
 	Set(key, val string)
 	setCanonical(key, val string)
 	// Status sets the HTTP status for the response.
 	// This method is chainable.
+	//
+	// A status outside 100 to 999 is logged and replaced by 500.
 	Status(status int) Ctx
+	// StatusCode returns the status code set on the response, the read side of
+	// Status, and reports 200 until something sets another. After Next it is the
+	// status the chain settled on.
+	StatusCode() int
 	// Type sets the Content-Type HTTP header to the MIME type specified by the file extension.
 	Type(extension string, charset ...string) Ctx
 	// Vary adds the given header field to the Vary response header.
 	// This will append the header, if not already listed; otherwise, leaves it listed in the current location.
+	// Field names are compared case-insensitively (RFC 9110 Section 5.1); the first spelling is kept.
+	// Per RFC 9110 Section 12.5.5 the wildcard "*" only has meaning as the sole member of the field:
+	// once "*" is added (or already present), the header is collapsed to a single "*".
 	Vary(fields ...string)
 	// Write appends p into response body.
 	Write(p []byte) (int, error)

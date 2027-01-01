@@ -2,23 +2,33 @@ package fiber
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"html/template"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
-	"net/url"
-	"os"
-	pathpkg "path"
 	"path/filepath"
+	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/gofiber/fiber/v3/internal/byterange"
+	internalcookie "github.com/gofiber/fiber/v3/internal/cookie"
+	"github.com/gofiber/fiber/v3/internal/fieldname"
+	"github.com/gofiber/fiber/v3/internal/filestream"
+	"github.com/gofiber/fiber/v3/internal/freshness"
+	"github.com/gofiber/fiber/v3/internal/headerlist"
+	"github.com/gofiber/fiber/v3/internal/precondition"
+	"github.com/gofiber/fiber/v3/internal/quotedstring"
+	"github.com/gofiber/fiber/v3/internal/unsent"
+	"github.com/gofiber/fiber/v3/internal/wiretarget"
 	"github.com/gofiber/utils/v2"
+	"github.com/gofiber/utils/v2/swar"
 	"github.com/valyala/bytebufferpool"
 	"github.com/valyala/fasthttp"
 )
@@ -32,14 +42,15 @@ type SendFile struct {
 	FS fs.FS
 
 	// When set to true, the server tries minimizing CPU usage by caching compressed files.
-	// This works differently than the github.com/gofiber/compression middleware.
-	// You have to set Content-Encoding header to compress the file.
+	// This works differently than the github.com/gofiber/fiber/v3/middleware/compress middleware.
+	// The client must send an Accept-Encoding request header to receive a compressed file.
 	// Available compression methods are gzip, br, and zstd.
 	//
 	// Optional. Default: false
 	Compress bool `json:"compress"`
 
-	// When set to true, enables byte range requests.
+	// When set to true, enables byte range requests. A request for several
+	// ranges, or whose If-Range does not match, gets the whole file.
 	//
 	// Optional. Default: false
 	ByteRange bool `json:"byte_range"`
@@ -55,8 +66,8 @@ type SendFile struct {
 	// Optional. Default: 10 * time.Second
 	CacheDuration time.Duration `json:"cache_duration"`
 
-	// The value for the Cache-Control HTTP-header
-	// that is set on the file response. MaxAge is defined in seconds.
+	// The max-age, in seconds, of the Cache-Control HTTP-header that is set
+	// on the file response unless the response already has one.
 	//
 	// Optional. Default: 0
 	MaxAge int `json:"max_age"`
@@ -74,7 +85,7 @@ type sendFileStore struct {
 //
 // Here we don't use reflect.DeepEqual because it is quite slow compared to manual comparison.
 func (sf *sendFileStore) configEqual(cfg SendFile) bool {
-	if sf.config.FS != cfg.FS {
+	if !sameFS(sf.config.FS, cfg.FS) {
 		return false
 	}
 
@@ -99,6 +110,52 @@ func (sf *sendFileStore) configEqual(cfg SendFile) bool {
 	}
 
 	return true
+}
+
+// cachedSendFile returns the cached handler store for cfg, if any, and whether
+// cfg may be cached: a config new on every call, such as an fs.Sub result,
+// must not grow the cache past maxSendFileHandlers.
+func (app *App) cachedSendFile(cfg SendFile) (*sendFileStore, bool) {
+	app.sendfilesMutex.RLock()
+	defer app.sendfilesMutex.RUnlock()
+	for _, sf := range app.sendfiles {
+		if sf.configEqual(cfg) {
+			return sf, true
+		}
+	}
+	return nil, len(app.sendfiles) < maxSendFileHandlers
+}
+
+// sameFS reports whether two file systems are the same one. Values of an
+// uncomparable dynamic type (fstest.MapFS) are compared by what they reference.
+func sameFS(a, b fs.FS) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.Type() != vb.Type() {
+		return false
+	}
+	// Ask the values, not the type: == panics on a struct whose interface field holds a map.
+	if va.Comparable() && vb.Comparable() {
+		return a == b
+	}
+
+	switch va.Kind() {
+	case reflect.Slice:
+		// Pointer() is &elem[0] and ignores the length, so two prefixes of one
+		// backing array would otherwise look like the same file system.
+		return va.Pointer() == vb.Pointer() && va.Len() == vb.Len()
+	case reflect.Map, reflect.Chan, reflect.Pointer, reflect.UnsafePointer:
+		return va.Pointer() == vb.Pointer()
+	default:
+		// A func's pointer is its code entry, shared by every closure over the
+		// same body, so two file systems capturing different roots would look
+		// like one. Treat them as distinct rather than serve the wrong root. A
+		// struct holding an uncomparable value lands here as well.
+		return false
+	}
 }
 
 // Cookie defines the values used when configuring cookies emitted by
@@ -137,49 +194,57 @@ func (r *DefaultRes) App() *App {
 
 // Append the specified value to the HTTP response header field.
 // If the header is not already set, it creates the header with the specified value.
+// Empty values are skipped: a sender must not generate empty list elements
+// (RFC 9110 Section 5.6.1.2).
+// Members are compared byte-exactly, because some lists (Link, Cache-Control)
+// are not all field names. For Vary field names, use Vary, which folds case.
 func (r *DefaultRes) Append(field string, values ...string) {
 	if len(values) == 0 {
 		return
 	}
-	h := r.c.app.toString(r.c.fasthttp.Response.Header.Peek(field))
-	originalH := h
-	for _, value := range values {
-		if h == "" {
-			h = value
-		} else if !headerContainsValue(h, value) {
-			h += ", " + value
-		}
+	// Consider all existing field lines combined (RFC 9110 Section 5.2) so
+	// the dedup check sees members added on later lines via Header.Add.
+	existing, multiLine := peekJoinedResponseHeader(&r.c.fasthttp.Response.Header, field)
+	updated := headerlist.AppendUnique(utils.UnsafeString(existing), values)
+	if updated == "" {
+		return
 	}
-	if originalH != h {
-		r.Set(field, h)
+	if multiLine || r.storedUnderOtherSpelling(field, existing) {
+		r.Del(field)
 	}
+	r.Set(field, updated)
 }
 
-// headerContainsValue checks if a header value already contains the given value
-// as a comma-separated element. Per RFC 9110, list elements are separated by commas
-// with optional whitespace (OWS) around them.
-func headerContainsValue(header, value string) bool {
-	// Empty value should never match
-	if value == "" {
-		return false
-	}
-
-	// Exact match (single value header)
-	if header == value {
-		return true
-	}
-
-	// Check each comma-separated element, handling optional whitespace (OWS)
-	for part := range strings.SplitSeq(header, ",") {
-		if utils.TrimSpace(part) == value {
-			return true
-		}
-	}
-
-	return false
+// storedUnderOtherSpelling reports whether the field line Append or Vary read
+// for key (existing) is stored under a spelling other than the one Set writes,
+// as a lower-case name kept by DisableHeaderNormalizing is. Set only rewrites
+// the first line stored under key's own spelling, so such a line, like the
+// extra lines of a multi-line field, has to be removed with Del, which removes
+// every spelling.
+func (r *DefaultRes) storedUnderOtherSpelling(key string, existing []byte) bool {
+	return len(existing) > 0 && len(r.c.fasthttp.Response.Header.Peek(key)) == 0
 }
+
+// varyAccept is the field list Format and AutoFormat add to Vary. It is
+// hoisted because a fresh "..." argument list is a slice the compiler has to
+// heap-allocate — Vary's result reaches the header store, so escape analysis
+// marks the elements as leaking even though fasthttp copies the bytes — while
+// passing an existing slice hands over its backing array. Both callers are
+// methods on *DefaultRes, so the Vary they reach is the one below and not
+// something a custom Res could substitute; it only reads the field list, which
+// makes sharing one array across every request safe.
+var varyAccept = []string{HeaderAccept}
 
 func sanitizeFilename(filename string) string {
+	// unicode.IsControl matches C0, DEL and the C1 range. The first two are
+	// single bytes utils.IndexControl finds word-at-a-time, and C1 can only
+	// appear in non-ASCII input, so an all-ASCII name that clears both scans
+	// is clean without decoding a rune. That pair measures 24-58% faster than
+	// the rune loop across 13- to 90-byte names.
+	if utils.IndexControl(filename) == -1 && utils.IsASCII(filename) {
+		return utils.TrimSpace(filename)
+	}
+
 	for _, r := range filename {
 		if unicode.IsControl(r) {
 			b := make([]byte, 0, len(filename))
@@ -203,6 +268,66 @@ func fallbackFilenameIfInvalid(filename string) string {
 	return filename
 }
 
+// isExtValueAttrChar reports whether c is an attr-char per RFC 8187 §3.2:
+// ALPHA / DIGIT / "!" / "#" / "$" / "&" / "+" / "-" / "." / "^" / "_" /
+// "`" / "|" / "~". Every other byte of an ext-value must be pct-encoded.
+func isExtValueAttrChar(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	switch c {
+	case '!', '#', '$', '&', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	default:
+		return false
+	}
+}
+
+// encodeExtValue percent-encodes s as the value-chars of an RFC 8187
+// ext-value. URL path/query escaping is not sufficient here: it leaves
+// bytes such as ':', '=', and '@' bare, which the ext-value grammar forbids.
+func encodeExtValue(s string) string {
+	const hex = "0123456789ABCDEF"
+	b := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if isExtValueAttrChar(c) {
+			b = append(b, c)
+		} else {
+			b = append(b, '%', hex[c>>4], hex[c&0x0F])
+		}
+	}
+	return string(b)
+}
+
+// contentDispositionAttachment builds an RFC 6266 Content-Disposition value
+// for a sanitized filename: the filename parameter is a quoted-string with
+// RFC 9110 §5.6.4 escaping, and non-ASCII names additionally carry an
+// RFC 8187 filename* ext-value for interoperability.
+func contentDispositionAttachment(fname string) string {
+	disp := `attachment; filename="` + quotedstring.Escape(fname) + `"`
+	if !utils.IsASCII(fname) {
+		disp += `; filename*=UTF-8''` + encodeExtValue(fname)
+	}
+	return disp
+}
+
+// Add appends the value as a new field line, where Append folds values into one
+// comma-separated line. The headers fasthttp keeps in a slot of their own are
+// the exception: Content-Type, Content-Encoding, Content-Length, Connection and
+// Server are replaced, and Transfer-Encoding and Date are ignored because fasthttp
+// writes them itself. Set-Cookie is slotted too but does append, though Cookie
+// builds that field value for you. Trailer accumulates, extending the announced set.
+// A key that is not a token is logged and not added; see Set.
+func (r *DefaultRes) Add(key, val string) {
+	if !fieldname.IsToken(utils.UnsafeBytes(key)) {
+		invalidFieldName(key)
+		return
+	}
+	r.c.fasthttp.Response.Header.Add(key, val)
+}
+
 // Attachment sets the HTTP response Content-Disposition header field to attachment.
 func (r *DefaultRes) Attachment(filename ...string) {
 	if len(filename) > 0 {
@@ -210,18 +335,7 @@ func (r *DefaultRes) Attachment(filename ...string) {
 		fname = sanitizeFilename(fname)
 		fname = fallbackFilenameIfInvalid(fname)
 		r.Type(filepath.Ext(fname))
-		app := r.c.app
-		var quoted string
-		if app.isASCII(fname) {
-			quoted = app.quoteString(fname)
-		} else {
-			quoted = app.quoteRawString(fname)
-		}
-		disp := `attachment; filename="` + quoted + `"`
-		if !app.isASCII(fname) {
-			disp += `; filename*=UTF-8''` + url.PathEscape(fname)
-		}
-		r.setCanonical(HeaderContentDisposition, disp)
+		r.setCanonical(HeaderContentDisposition, contentDispositionAttachment(fname))
 		return
 	}
 	r.setCanonical(HeaderContentDisposition, "attachment")
@@ -229,18 +343,54 @@ func (r *DefaultRes) Attachment(filename ...string) {
 
 // ClearCookie expires a specific cookie by key on the client side.
 // If no key is provided it expires all cookies that came with the request.
+//
+// A client keeps a cookie under its name, domain and path, and replaces it only with one of the same three
+// (RFC 6265 Section 5.3). The expiring cookie carries Path=/, the path Cookie sets when it is given none; without
+// a Path attribute it would stand for the directory of the request path (Section 5.1.4) and leave that cookie in
+// place. To expire a cookie set with another Path, or with a Domain, call Cookie with both and a past Expires.
 func (r *DefaultRes) ClearCookie(key ...string) {
 	request := &r.c.fasthttp.Request
 	response := &r.c.fasthttp.Response
+	cookie := fasthttp.AcquireCookie()
+	defer fasthttp.ReleaseCookie(cookie)
+	cookie.SetExpire(fasthttp.CookieExpireDelete)
+	cookie.SetPath("/")
 	if len(key) > 0 {
 		for i := range key {
-			response.Header.DelClientCookie(key[i])
+			response.Header.DelCookie(key[i])
+			cookie.SetKey(key[i])
+			cookie.SetSecure(cookieNameAsksSecure(key[i]))
+			response.Header.SetCookie(cookie)
 		}
 		return
 	}
-	for k := range request.Header.Cookies() {
-		response.Header.DelClientCookieBytes(k)
+	// A delete per request cookie scans every response cookie, the expired ones
+	// added here included, so the names are collected first.
+	n := 0
+	for range request.Header.Cookies() {
+		n++
 	}
+	names := make(map[string]struct{}, n)
+	for k := range request.Header.Cookies() {
+		names[utils.UnsafeString(k)] = struct{}{}
+		response.Header.DelCookieBytes(k)
+	}
+	for k := range request.Header.Cookies() {
+		if _, ok := names[utils.UnsafeString(k)]; !ok {
+			continue // a repeated name, already expired
+		}
+		delete(names, utils.UnsafeString(k))
+		cookie.SetKeyBytes(k)
+		cookie.SetSecure(cookieNameAsksSecure(utils.UnsafeString(k)))
+		response.Header.AddBytesV(HeaderSetCookie, cookie.Cookie())
+	}
+}
+
+// cookieNameAsksSecure reports whether name carries the __Secure- or __Host- prefix. A client takes a cookie of such
+// a name, the one that expires it included, only with the Secure attribute; __Host- also asks for Path=/ and no
+// Domain (RFC 6265bis Section 4.1.3). The prefixes match case-insensitively.
+func cookieNameAsksSecure(name string) bool {
+	return utils.HasPrefixFold(name, "__Secure-") || utils.HasPrefixFold(name, "__Host-")
 }
 
 // RequestCtx returns *fasthttp.RequestCtx that carries a deadline
@@ -250,50 +400,50 @@ func (r *DefaultRes) RequestCtx() *fasthttp.RequestCtx {
 }
 
 // Cookie sets a cookie by passing a cookie struct.
+//
+// The argument is treated as read-only: the normalization this method applies
+// (default Path, SessionOnly, and the Secure implied by SameSite=None or
+// Partitioned) happens on a local copy, so a caller may reuse the same *Cookie
+// template across requests.
 func (r *DefaultRes) Cookie(cookie *Cookie) {
-	if cookie.Path == "" {
-		cookie.Path = "/"
+	c := *cookie
+
+	if c.Path == "" {
+		c.Path = "/"
 	}
 
-	if cookie.SessionOnly {
-		cookie.MaxAge = 0
-		cookie.Expires = time.Time{}
+	if c.SessionOnly {
+		c.MaxAge = 0
+		c.Expires = time.Time{}
 	}
 
-	var sameSite http.SameSite
-
-	switch {
-	case utils.EqualFold(cookie.SameSite, CookieSameSiteStrictMode):
-		sameSite = http.SameSiteStrictMode
-	case utils.EqualFold(cookie.SameSite, CookieSameSiteNoneMode):
-		sameSite = http.SameSiteNoneMode
+	sameSite, _ := internalcookie.ParseSameSite(c.SameSite)
+	if sameSite.RequiresSecure {
 		// SameSite=None requires Secure=true per RFC and browser requirements
-		cookie.Secure = true
-	case utils.EqualFold(cookie.SameSite, CookieSameSiteDisabled):
-		sameSite = 0
-	case utils.EqualFold(cookie.SameSite, CookieSameSiteLaxMode):
-		sameSite = http.SameSiteLaxMode
-	default:
-		sameSite = http.SameSiteLaxMode
+		c.Secure = true
 	}
 
 	// Partitioned requires Secure=true per CHIPS spec
-	if cookie.Partitioned {
-		cookie.Secure = true
+	if c.Partitioned {
+		c.Secure = true
 	}
 
-	// create/validate cookie using net/http
+	// Surrounding double quotes frame the value (RFC 6265 §4.1.1); they are not part of it.
+	value, quoted := unquoteCookieValue(c.Value)
+
+	// Validate before fasthttp's setters can silently replace CR/LF or semicolons;
+	// rejection, rather than mutation, is this API's existing contract.
 	hc := &http.Cookie{ //nolint:gosec // G124: http.Cookie missing or has insecure Secure, HttpOnly, or SameSite attribute
-		Name:        cookie.Name,
-		Value:       cookie.Value,
-		Path:        cookie.Path,
-		Domain:      cookie.Domain,
-		Expires:     cookie.Expires,
-		MaxAge:      cookie.MaxAge,
-		Secure:      cookie.Secure,
-		HttpOnly:    cookie.HTTPOnly,
-		SameSite:    sameSite,
-		Partitioned: cookie.Partitioned,
+		Name:        c.Name,
+		Value:       value,
+		Path:        c.Path,
+		Domain:      c.Domain,
+		Expires:     c.Expires,
+		MaxAge:      c.MaxAge,
+		Secure:      c.Secure,
+		HttpOnly:    c.HTTPOnly,
+		SameSite:    sameSite.HTTPMode,
+		Partitioned: c.Partitioned,
 	}
 
 	if err := hc.Valid(); err != nil {
@@ -304,11 +454,17 @@ func (r *DefaultRes) Cookie(cookie *Cookie) {
 	// create fasthttp cookie
 	fcookie := fasthttp.AcquireCookie()
 	fcookie.SetKey(hc.Name)
-	fcookie.SetValue(hc.Value)
+	// net/http quotes a value with a space or comma, and so does this, although
+	// RFC 6265 §4.1.1 allows neither even in quotes. fasthttp drops the quotes on read.
+	wireValue := hc.Value
+	if quoted || utils.IndexAny2(wireValue, ' ', ',') >= 0 {
+		wireValue = `"` + wireValue + `"`
+	}
+	fcookie.SetValue(wireValue)
 	fcookie.SetPath(hc.Path)
 	fcookie.SetDomain(hc.Domain)
 
-	if !cookie.SessionOnly {
+	if !c.SessionOnly {
 		fcookie.SetMaxAge(hc.MaxAge)
 		fcookie.SetExpire(hc.Expires)
 	}
@@ -316,22 +472,123 @@ func (r *DefaultRes) Cookie(cookie *Cookie) {
 	fcookie.SetSecure(hc.Secure)
 	fcookie.SetHTTPOnly(hc.HttpOnly)
 
-	switch sameSite {
-	case http.SameSiteLaxMode:
-		fcookie.SetSameSite(fasthttp.CookieSameSiteLaxMode)
-	case http.SameSiteStrictMode:
-		fcookie.SetSameSite(fasthttp.CookieSameSiteStrictMode)
-	case http.SameSiteNoneMode:
-		fcookie.SetSameSite(fasthttp.CookieSameSiteNoneMode)
-	default:
-		fcookie.SetSameSite(fasthttp.CookieSameSiteDisabled)
-	}
+	fcookie.SetSameSite(sameSite.FastHTTPMode)
 
 	fcookie.SetPartitioned(hc.Partitioned)
 
 	// Set resp header
 	r.c.fasthttp.Response.Header.SetCookie(fcookie)
 	fasthttp.ReleaseCookie(fcookie)
+}
+
+// unquoteCookieValue strips one pair of surrounding double quotes. A lone quote
+// is left for validation to reject.
+func unquoteCookieValue(value string) (string, bool) {
+	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+		return value[1 : len(value)-1], true
+	}
+	return value, false
+}
+
+// GetCookie reads back a cookie this response is set to send, false when the
+// name is unset or its value does not parse. Names are case-sensitive and a
+// repeat resolves to the first. Writing the copy back through Cookie stamps
+// Path=/ on a cookie that carried none, widening its scope — set Path first.
+func (r *DefaultRes) GetCookie(name string) (*Cookie, bool) {
+	header := &r.c.fasthttp.Response.Header
+
+	fcookie := fasthttp.AcquireCookie()
+	defer fasthttp.ReleaseCookie(fcookie)
+
+	for key, value := range header.Cookies() {
+		if string(key) != name {
+			continue
+		}
+		// Parsed from the yielded value rather than looked up again by name: the
+		// lookup discards the parse error, turning a Set-Cookie whose attributes
+		// fail to parse into one that silently lost its Path and flags.
+		if fcookie.ParseBytes(value) != nil {
+			return nil, false
+		}
+		return responseCookie(fcookie, value), true
+	}
+
+	return nil, false
+}
+
+// GetCookies returns a copy of every cookie this response is set to send, in
+// order, or nil when there are none. Repeated names are kept apart, and an
+// unparsable one is skipped. For what the client sent, use Req.Cookies.
+//
+// Named for GetCookie beside it rather than Cookies, which would collide with
+// Req.Cookies under a different signature and stop Ctx satisfying Res.
+func (r *DefaultRes) GetCookies() []*Cookie {
+	header := &r.c.fasthttp.Response.Header
+
+	fcookie := fasthttp.AcquireCookie()
+	defer fasthttp.ReleaseCookie(fcookie)
+
+	var cookies []*Cookie
+	// Each entry is parsed where it is found: resolving the name against the
+	// header again answers with the first cookie of that name once per entry,
+	// hiding every later one behind a duplicate of the first.
+	for _, value := range header.Cookies() {
+		if fcookie.ParseBytes(value) != nil {
+			continue
+		}
+		cookies = append(cookies, responseCookie(fcookie, value))
+	}
+
+	return cookies
+}
+
+// cookieAttrPresent reports whether a Set-Cookie value carries the named
+// attribute. RFC 6265 Section 4.1.1 excludes ";" from cookie-value, so splitting
+// on it is safe; the first element is the name=value pair and is skipped.
+func cookieAttrPresent(value []byte, attr string) bool {
+	_, rest, found := utils.CutByte(value, ';')
+	if !found {
+		return false
+	}
+
+	for len(rest) > 0 {
+		part := rest
+		if i := bytes.IndexByte(rest, ';'); i >= 0 {
+			part, rest = rest[:i], rest[i+1:]
+		} else {
+			rest = nil
+		}
+		name, _, _ := utils.CutByte(part, '=')
+		if utils.EqualFold(utils.UnsafeString(utils.TrimSpace(name)), attr) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// responseCookie converts a parsed Set-Cookie back into the Cookie Res.Cookie
+// accepts. fasthttp writes a deletion as "max-age=0" and parses it back as 0,
+// so raw is consulted to tell that from an absent attribute.
+func responseCookie(fcookie *fasthttp.Cookie, raw []byte) *Cookie {
+	cookie := &Cookie{
+		Name:        string(fcookie.Key()),
+		Value:       string(fcookie.Value()),
+		Path:        string(fcookie.Path()),
+		Domain:      string(fcookie.Domain()),
+		Expires:     fcookie.Expire(),
+		MaxAge:      fcookie.MaxAge(),
+		Secure:      fcookie.Secure(),
+		HTTPOnly:    fcookie.HTTPOnly(),
+		SameSite:    internalcookie.FormatSameSite(fcookie.SameSite()),
+		Partitioned: fcookie.Partitioned(),
+	}
+	if cookie.MaxAge == 0 && cookieAttrPresent(raw, "max-age") {
+		cookie.MaxAge = -1
+	}
+	cookie.SessionOnly = cookie.MaxAge == 0 && cookie.Expires.IsZero()
+
+	return cookie
 }
 
 // Download transfers the file from path as an attachment.
@@ -347,19 +604,16 @@ func (r *DefaultRes) Download(file string, filename ...string) error {
 	}
 	fname = sanitizeFilename(fname)
 	fname = fallbackFilenameIfInvalid(fname)
-	app := r.c.app
-	var quoted string
-	if app.isASCII(fname) {
-		quoted = app.quoteString(fname)
-	} else {
-		quoted = app.quoteRawString(fname)
+	r.setCanonical(HeaderContentDisposition, contentDispositionAttachment(fname))
+	status := r.c.fasthttp.Response.StatusCode()
+	err := r.SendFile(file)
+	// Only a served file is an attachment. A status set before the call goes out with the file,
+	// one the file server chose instead (304, 412) carries none and comes back without an error.
+	if final := r.c.fasthttp.Response.StatusCode(); err != nil ||
+		(final != status && (final < StatusOK || final >= StatusMultipleChoices)) {
+		r.Del(HeaderContentDisposition)
 	}
-	disp := `attachment; filename="` + quoted + `"`
-	if !app.isASCII(fname) {
-		disp += `; filename*=UTF-8''` + url.PathEscape(fname)
-	}
-	r.setCanonical(HeaderContentDisposition, disp)
-	return r.SendFile(file)
+	return err
 }
 
 // Response return the *fasthttp.Response object
@@ -368,6 +622,10 @@ func (r *DefaultRes) Download(file string, filename ...string) error {
 func (r *DefaultRes) Response() *fasthttp.Response {
 	return &r.c.fasthttp.Response
 }
+
+// formatDefaultMediaType is the sentinel MediaType marking a Format handler as
+// the fallback. It is not a media type and is never emitted as a Content-Type.
+const formatDefaultMediaType = "default"
 
 // Format performs content-negotiation on the Accept HTTP header.
 // It uses Accepts to select a proper format and calls the matching
@@ -386,11 +644,28 @@ func (r *DefaultRes) Format(handlers ...ResFmt) error {
 		}
 	}
 
-	r.Vary(HeaderAccept)
+	// Handlers must see the custom context when the app uses one, as Next does.
+	handlerCtx := r.c.ctxForHandlers()
 
-	if r.c.DefaultReq.Get(HeaderAccept) == "" {
-		r.c.fasthttp.Response.Header.SetContentType(handlers[0].MediaType)
-		return handlers[0].Handler(r.c)
+	r.Vary(varyAccept...)
+
+	// Absent means the combined Accept view (RFC 9110 Section 5.2) is empty:
+	// no field line, or only empty ones. The joined read matches the field name
+	// case-insensitively, the same way Accepts negotiates, so the two entry
+	// points agree on whether the client stated a preference.
+	acceptRaw := peekJoinedRequestHeader(&r.c.fasthttp.Request.Header, HeaderAccept)
+	if len(acceptRaw) == 0 {
+		// Without an Accept header the client accepts any media type
+		// (RFC 9110 Section 12.5.1), so pick the first non-default handler and
+		// use its media type. The literal "default" is not a media type and
+		// must not be emitted as a Content-Type value.
+		for _, h := range handlers {
+			if h.MediaType != formatDefaultMediaType {
+				r.c.fasthttp.Response.Header.SetContentType(h.MediaType)
+				return h.Handler(handlerCtx)
+			}
+		}
+		return handlers[0].Handler(handlerCtx)
 	}
 
 	// Using an int literal as the slice capacity allows for the slice to be
@@ -400,7 +675,7 @@ func (r *DefaultRes) Format(handlers ...ResFmt) error {
 	types := make([]string, 0, 8)
 	var defaultHandler Handler
 	for _, h := range handlers {
-		if h.MediaType == "default" {
+		if h.MediaType == formatDefaultMediaType {
 			defaultHandler = h.Handler
 			continue
 		}
@@ -412,13 +687,13 @@ func (r *DefaultRes) Format(handlers ...ResFmt) error {
 		if defaultHandler == nil {
 			return r.SendStatus(StatusNotAcceptable)
 		}
-		return defaultHandler(r.c)
+		return defaultHandler(handlerCtx)
 	}
 
 	for _, h := range handlers {
 		if h.MediaType == accept {
 			r.c.fasthttp.Response.Header.SetContentType(h.MediaType)
-			return h.Handler(r.c)
+			return h.Handler(handlerCtx)
 		}
 	}
 
@@ -432,11 +707,20 @@ func (r *DefaultRes) Format(handlers ...ResFmt) error {
 // For more flexible content negotiation, use Format.
 // If the header is not specified or there is no proper format, text/plain is used.
 func (r *DefaultRes) AutoFormat(body any) error {
-	// Get accepted content type
-	accept := r.c.DefaultReq.Accepts("html", "json", "txt", "xml", "msgpack", "cbor") //nolint:staticcheck // It is fine to ignore the static check
+	// The response is selected based on the Accept header, so let caches know
+	// (RFC 9110 Section 12.5.5).
+	r.Vary(varyAccept...)
+
+	// Get accepted content type; text/plain when nothing matches.
+	accept := MIMETextPlainCharsetUTF8
+	if len(peekJoinedRequestHeader(&r.c.fasthttp.Request.Header, HeaderAccept)) > 0 {
+		if negotiated := r.c.DefaultReq.Accepts(MIMETextHTMLCharsetUTF8, MIMEApplicationJSONCharsetUTF8, MIMETextPlainCharsetUTF8, MIMEApplicationXMLCharsetUTF8, MIMEApplicationMsgPack, MIMEApplicationCBOR); negotiated != "" { //nolint:staticcheck // It is fine to ignore the static check
+			accept = negotiated
+		}
+	}
 
 	// Set accepted content type
-	r.Type(accept)
+	r.c.fasthttp.Response.Header.SetContentType(accept)
 	// Type convert provided body
 	var b string
 	switch val := body.(type) {
@@ -450,17 +734,17 @@ func (r *DefaultRes) AutoFormat(body any) error {
 
 	// Format based on the accept content type
 	switch accept {
-	case "txt":
+	case MIMETextPlainCharsetUTF8:
 		return r.SendString(b)
-	case "json":
+	case MIMEApplicationJSONCharsetUTF8:
 		return r.JSON(body)
-	case "xml":
+	case MIMEApplicationXMLCharsetUTF8:
 		return r.XML(body)
-	case "html":
+	case MIMETextHTMLCharsetUTF8:
 		return r.SendString("<p>" + template.HTMLEscapeString(b) + "</p>")
-	case "msgpack":
+	case MIMEApplicationMsgPack:
 		return r.MsgPack(body)
-	case "cbor":
+	case MIMEApplicationCBOR:
 		return r.CBOR(body)
 	}
 
@@ -468,12 +752,38 @@ func (r *DefaultRes) AutoFormat(body any) error {
 	return r.SendString(b)
 }
 
+// ContentLength returns what the Content-Length response header declares: a
+// length a handler or upstream set, -1 for an unknown-length stream, 0 when
+// none is declared. fasthttp fills it in on serialization; see also Res.Body.
+func (r *DefaultRes) ContentLength() int {
+	return r.c.fasthttp.Response.Header.ContentLength()
+}
+
+// ContentType returns the Content-Type response header, the read side of Type.
+// With none set it reports what would be sent: fasthttp's default, or "" under
+// Config.DisableDefaultContentType. Only valid within the handler.
+func (r *DefaultRes) ContentType() string {
+	return r.c.app.toString(r.c.fasthttp.Response.Header.ContentType())
+}
+
+// Del removes every field line stored under key, whatever case it is spelled in,
+// and is a no-op for a header that was never set. Del(HeaderSetCookie) withdraws
+// the pending cookies, where ClearCookie expires one in the client's jar.
+func (r *DefaultRes) Del(key string) {
+	header := &r.c.fasthttp.Response.Header
+	// The byte-exact fast path needs both sides canonical: the stored names (a
+	// proxied response can hold lower-case ones) and the caller's key, which
+	// fasthttp only normalizes while DisableHeaderNormalizing is off.
+	canonical := !r.c.app.config.DisableHeaderNormalizing && fieldname.Canonical(header)
+	fieldname.Del(header, key, canonical)
+}
+
 // Get (a.k.a. GetRespHeader) returns the HTTP response header specified by field.
 // Field names are case-insensitive
 // Returned value is only valid within the handler. Do not store any references.
 // Make copies or use the Immutable setting instead.
 func (r *DefaultRes) Get(key string, defaultValue ...string) string {
-	return defaultString(r.c.app.toString(r.c.fasthttp.Response.Header.Peek(key)), defaultValue)
+	return defaultString(r.c.app.toString(fieldname.Peek(&r.c.fasthttp.Response.Header, key)), defaultValue)
 }
 
 // GetHeaders (a.k.a GetRespHeaders) returns the HTTP response headers.
@@ -557,15 +867,23 @@ func (r *DefaultRes) CBOR(data any, ctype ...string) error {
 // JSONP sends a JSON response with JSONP support.
 // This method is identical to JSON, except that it opts-in to JSONP callback support.
 // By default, the callback name is simply callback.
+//
+// The callback name is reduced to a JavaScript member expression: everything
+// outside [A-Za-z0-9_$.[]] is dropped. Callers routinely take the name straight
+// from the query string, which is what JSONP is for, and the name lands
+// verbatim in a same-origin text/javascript body — so an unfiltered one would
+// let a request supply arbitrary script for the app's own origin.
 func (r *DefaultRes) JSONP(data any, callback ...string) error {
 	raw, err := r.c.app.config.JSONEncoder(data)
 	if err != nil {
 		return err
 	}
 
-	cb := "callback"
+	cb := defaultJSONPCallback
 	if len(callback) > 0 {
-		cb = callback[0]
+		if sanitized := sanitizeJSONPCallback(callback[0]); sanitized != "" {
+			cb = sanitized
+		}
 	}
 
 	// Build JSONP response: callback(data);
@@ -584,6 +902,146 @@ func (r *DefaultRes) JSONP(data any, callback ...string) error {
 	return nil
 }
 
+const defaultJSONPCallback = "callback"
+
+// isJSONPCallbackByte reports whether b may appear in a JSONP callback name. The
+// set spells a JavaScript member expression and admits nothing that could open a
+// string, comment or statement.
+func isJSONPCallbackByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') ||
+		b == '_' || b == '$' || b == '.' || b == '[' || b == ']'
+}
+
+// sanitizeJSONPCallback drops every byte isJSONPCallbackByte rejects, as Express
+// and Django do, then requires a member expression, returning "" otherwise.
+// Filtering is enough for safety, not correctness: "1.2.3" and "a[" only throw.
+func sanitizeJSONPCallback(cb string) string {
+	i := 0
+	for ; i < len(cb); i++ {
+		if !isJSONPCallbackByte(cb[i]) {
+			break
+		}
+	}
+
+	if i != len(cb) {
+		out := make([]byte, i, len(cb))
+		copy(out, cb[:i])
+		for ; i < len(cb); i++ {
+			if isJSONPCallbackByte(cb[i]) {
+				out = append(out, cb[i])
+			}
+		}
+		cb = utils.UnsafeString(out)
+	}
+
+	if !isJSONPMemberExpression(cb) {
+		return ""
+	}
+	return cb
+}
+
+// isJSONPMemberExpression reports whether cb is a dotted chain of identifiers
+// with optional bracket indexing — the shape a JSONP body may legally call.
+func isJSONPMemberExpression(cb string) bool {
+	if cb == "" {
+		return false
+	}
+	// "let" is a keyword only where a "[" follows it, and only at the head: an
+	// expression statement may not begin "let [", so the body "let[a](…);" is
+	// read as a destructuring declaration and is a syntax error. "let(…)",
+	// "let.a(…)" and an inner "cb[let[a]]" are all calls and stay allowed.
+	if strings.HasPrefix(cb, "let[") {
+		return false
+	}
+
+	depth := 0
+	atStart := true     // expecting the first byte of an identifier
+	inIndex := false    // that first byte follows '[', so a number may stand there
+	afterClose := false // a ']' just closed an index
+	numeric := false    // the open index began with a digit, so it is a number
+	isRef := true       // the open token is read as a name, not written as a property
+	start := 0          // first byte of the open token
+	for i := 0; i < len(cb); i++ {
+		switch c := cb[i]; c {
+		case '.':
+			if atStart || numeric || (isRef && isJSReservedWord(cb[start:i])) {
+				return false
+			}
+			atStart, inIndex, afterClose, isRef = true, false, false, false
+		case '[':
+			if atStart || numeric || (isRef && isJSReservedWord(cb[start:i])) {
+				return false
+			}
+			depth++
+			atStart, inIndex, afterClose, isRef = true, true, false, true
+			start = i + 1
+		case ']':
+			if atStart || depth == 0 {
+				return false
+			}
+			if isRef && !numeric && isJSReservedWord(cb[start:i]) {
+				return false
+			}
+			depth--
+			afterClose, numeric, isRef = true, false, false
+		default:
+			// Only '.', '[' or another ']' may follow a closing bracket, so "cb[0]x"
+			// is no member expression. Without this the machine would accept it and
+			// emit a body that does not parse.
+			if afterClose {
+				return false
+			}
+			if atStart {
+				// An identifier may not start with a digit. A bracket index may, and
+				// then it is that number alone: "cb[0]" parses, "cb[0x]" does not.
+				// Only a token opened by '[' counts — "cb[a.0]" is a property named
+				// after a dot, where a digit is as illegal as it is at the top level.
+				if c >= '0' && c <= '9' {
+					if !inIndex {
+						return false
+					}
+					numeric = true
+				}
+				atStart, inIndex = false, false
+			} else if numeric && (c < '0' || c > '9') {
+				return false
+			}
+		}
+	}
+	if isRef && !numeric && isJSReservedWord(cb[start:]) {
+		return false
+	}
+	return depth == 0 && !atStart
+}
+
+// isJSReservedWord reports whether tok is a word JavaScript will not read as a
+// name. Only the positions that are read matter — the head of the expression and
+// the head inside each index — since "a.for" and "a[b.class]" name properties,
+// which any word may do. Emitting "for({…})" instead just ships a syntax error to
+// the browser, so those spellings fall back to the default callback.
+func isJSReservedWord(tok string) bool {
+	// Only the words a classic script rejects wherever they stand. A JSONP body
+	// is loaded by a script tag, so it is parsed under the script goal in sloppy
+	// mode, and several words that look reserved are ordinary identifiers there.
+	//
+	// Absent on purpose: "this", "true", "false" and "null" are keywords, but
+	// each is a complete expression, so "this.cb" and "cb[true]" parse. "await"
+	// is reserved only in a module or an async function, and "yield" only in
+	// strict mode or a generator, so both name a callback here. "let" is
+	// contextual in a third way and handled where it is read.
+	switch tok {
+	case "break", "case", "catch", "class", "const", "continue",
+		"debugger", "default", "delete", "do", "else", "enum", "export",
+		"extends", "finally", "for", "function", "if", "import", "in",
+		"instanceof", "new", "return", "super", "switch",
+		"throw", "try", "typeof", "var", "void", "while", "with":
+		return true
+	default:
+		return false
+	}
+}
+
 // XML converts any interface or string to XML.
 // This method also sets the content header to application/xml; charset=utf-8.
 func (r *DefaultRes) XML(data any) error {
@@ -599,19 +1057,35 @@ func (r *DefaultRes) XML(data any) error {
 }
 
 // Links joins the links followed by the property to populate the response's Link HTTP header field.
+// Like Express, it adds to a Link header that is already set, such as the preload links
+// SendEarlyHints writes, instead of replacing it.
+//
+// A link target is a URI reference between "<" and ">" (RFC 8288 Section 3), so what one cannot
+// hold is percent-encoded as Location encodes it: a ">" would otherwise end the target early and
+// leave the rest of the link to be read as its parameters.
 func (r *DefaultRes) Links(link ...string) {
 	if len(link) == 0 {
 		return
 	}
 	bb := bytebufferpool.Get()
+	existing, _ := peekJoinedResponseHeader(&r.c.fasthttp.Response.Header, HeaderLink)
+	if len(existing) > 0 {
+		bb.Write(existing)
+		bb.WriteByte(',')
+		// The lines are copied into bb; remove them in every spelling so the
+		// folded value is not sent beside them.
+		r.Del(HeaderLink)
+	}
 	for i := range link {
 		if i%2 == 0 {
 			bb.WriteByte('<')
-			bb.WriteString(link[i])
+			bb.WriteString(escapeLocation(link[i]))
 			bb.WriteByte('>')
 		} else {
 			bb.WriteString(`; rel="`)
-			bb.WriteString(link[i])
+			// The rel value sits inside a quoted-string, so quotes and
+			// backslashes must be escaped (RFC 9110 Section 5.6.4).
+			bb.WriteString(quotedstring.Escape(link[i]))
 			bb.WriteString(`",`)
 		}
 	}
@@ -620,8 +1094,67 @@ func (r *DefaultRes) Links(link ...string) {
 }
 
 // Location sets the response Location HTTP header to the specified path parameter.
+//
+// The field value is a URI reference (RFC 9110 Section 10.2.2), which holds
+// neither a control, a space, a non-ASCII byte nor any of "<> (RFC 3986
+// Section 2). Those are percent-encoded, as a browser encodes them wherever
+// they stand in a URL; the escapes path already has are kept, so an encoded URL
+// is sent as it was given.
 func (r *DefaultRes) Location(path string) {
-	r.setCanonical(HeaderLocation, path)
+	r.setCanonical(HeaderLocation, escapeLocation(path))
+}
+
+// escapeLocation percent-encodes the bytes of location that no part of a URI
+// reference holds and that a browser encodes in every part of a URL: the C0
+// controls, the space, '"', '<', '>', DEL and the bytes outside ASCII. It
+// returns location itself when it has none.
+//
+// The other bytes RFC 3986 leaves out, a "%" that starts no escape and
+// \^`{|}, stay as they are. A browser reads them differently from one part of a
+// URL to the next, a backslash in the path of an http URL as a slash, so encoding
+// them would send it somewhere else than the same Location did before.
+func escapeLocation(location string) string {
+	i := locationEscapeIndex(location, 0)
+	if i < 0 {
+		return location
+	}
+
+	const upperHex = "0123456789ABCDEF"
+	// Room for a few escapes; a location that needs more grows once.
+	escaped := make([]byte, 0, len(location)+16)
+	start := 0
+	for i >= 0 {
+		c := location[i]
+		escaped = append(escaped, location[start:i]...)
+		escaped = append(escaped, '%', upperHex[c>>4], upperHex[c&0x0F])
+		start = i + 1
+		i = locationEscapeIndex(location, start)
+	}
+	escaped = append(escaped, location[start:]...)
+	return utils.UnsafeString(escaped)
+}
+
+// locationEscapeIndex returns the index of the first byte of s, from i on, that
+// escapeLocation encodes, or -1. It scans eight bytes at a time: every redirect
+// and every link target passes through here, and nearly all of them hold none.
+func locationEscapeIndex(s string, i int) int {
+	n := len(s)
+	for ; i+swar.WordLen <= n; i += swar.WordLen {
+		w := swar.Load8(s, i)
+		// The lanes outside 0x21 to 0x7E, which are the controls, the space, DEL and the bytes
+		// outside ASCII, and the three bytes inside it.
+		m := swar.MatchRangeMask(w, 0x21, 0x7e) ^ swar.HighBits
+		m |= swar.MatchByteMask(w, '"') | swar.MatchByteMask(w, '<') | swar.MatchByteMask(w, '>')
+		if m != 0 {
+			return i + swar.FirstLane(m)
+		}
+	}
+	for ; i < n; i++ {
+		if c := s[i]; c <= ' ' || c >= 0x7f || c == '"' || c == '<' || c == '>' {
+			return i
+		}
+	}
+	return -1
 }
 
 // OriginalURL contains the original request URL.
@@ -657,12 +1190,12 @@ func (r *DefaultRes) getLocationFromRoute(route *Route, params Map) (string, err
 
 // GetRouteURL generates URLs to named routes, with parameters. URLs are relative, for example: "/user/1831"
 func (r *DefaultRes) GetRouteURL(routeName string, params Map) (string, error) {
-	route := r.c.app.GetRoute(routeName)
-	return r.getLocationFromRoute(&route, params)
+	return r.getLocationFromRoute(r.c.app.namedRoute(routeName), params)
 }
 
 // Render a template with data and sends a text/html response.
 // We support the following engines: https://github.com/gofiber/template
+// Render does not modify bind, so a Map may be reused across requests.
 func (r *DefaultRes) Render(name string, bind any, layouts ...string) error {
 	// Get new buffer from pool
 	buf := bytebufferpool.Get()
@@ -671,6 +1204,11 @@ func (r *DefaultRes) Render(name string, bind any, layouts ...string) error {
 	// Initialize empty bind map if bind is nil
 	if bind == nil {
 		bind = make(Map)
+	} else if bindMap, ok := bind.(Map); ok && (len(r.c.viewBindMap) > 0 || r.c.app.config.PassLocalsToViews) {
+		// renderExtensions adds per-request values; keep them out of the caller's map
+		merged := make(Map, len(bindMap)+len(r.c.viewBindMap))
+		maps.Copy(merged, bindMap)
+		bind = merged
 	}
 
 	// Pass-locals-to-views, bind, appListKeys
@@ -678,9 +1216,37 @@ func (r *DefaultRes) Render(name string, bind any, layouts ...string) error {
 
 	rootApp := r.c.app
 	var rendered bool
+
+	// A sub-app mounted on a domain only applies to a matching host, so the
+	// path scan below cannot find it. Rank it against the plain mounts by how
+	// deep its mount path is, so neither borrows the other's engine; a tie
+	// goes to the domain mount, which matched the host as well.
+	domain := rootApp.domainMountOwner(r.c)
+	domainViews, domainLayout := domainMountRender(domain)
+
 	for _, prefix := range slices.Backward(rootApp.mountFields.appListKeys) {
 		app := rootApp.mountFields.appList[prefix]
-		if prefix == "" || strings.Contains(r.c.OriginalURL(), prefix) {
+		if domain.outranks(mountDepth(prefix)) {
+			// The layout applies whether or not the owner brought an engine:
+			// a mount configuring only a layout renders through the engine
+			// above it, exactly as an ordinary one does.
+			if len(layouts) == 0 && domainLayout != "" {
+				layouts = []string{domainLayout}
+			}
+
+			if domainViews != nil {
+				break
+			}
+
+			// With no engine of its own the search goes on above the owner, as
+			// it does for an ordinary mount — but not through a mount the
+			// owner supersedes, which did not serve the request and whose
+			// engine is not the owner's to borrow.
+			if domain.supersedes(mountDepth(prefix), app) {
+				continue
+			}
+		}
+		if prefix == "" || rootApp.mountCoversPath(prefix, r.c.getDetectionPath()) {
 			if len(layouts) == 0 && app.config.ViewsLayout != "" {
 				layouts = []string{
 					app.config.ViewsLayout,
@@ -688,7 +1254,7 @@ func (r *DefaultRes) Render(name string, bind any, layouts ...string) error {
 			}
 
 			// Render template from Views
-			if app.config.Views != nil {
+			if !isNilViews(app.config.Views) {
 				if err := func() error {
 					viewsLock := getViewsLock(app.config.Views)
 					viewsLock.RLock()
@@ -709,14 +1275,34 @@ func (r *DefaultRes) Render(name string, bind any, layouts ...string) error {
 		}
 	}
 
+	// The layout is already settled: the scan above visits the root mount at
+	// worst, which every owner outranks, and applies the owner's layout there.
+	if !rendered && domainViews != nil {
+		if err := func() error {
+			viewsLock := getViewsLock(domainViews.config.Views)
+			viewsLock.RLock()
+			defer viewsLock.RUnlock()
+
+			if err := domainViews.config.Views.Render(buf, name, bind, layouts...); err != nil {
+				return fmt.Errorf("failed to render: %w", err)
+			}
+
+			return nil
+		}(); err != nil {
+			return err
+		}
+
+		rendered = true
+	}
+
 	if !rendered {
 		// Render raw template using 'name' as filepath if no engine is set
 		var tmpl *template.Template
 		if _, err := readContent(buf, name); err != nil {
 			return err
 		}
-		// Parse template
-		tmpl, err := template.New("").Parse(rootApp.toString(buf.Bytes()))
+		// Parse a copy: the parse tree keeps substrings of the source, and buf is reused for the output
+		tmpl, err := template.New("").Parse(buf.String())
 		if err != nil {
 			return fmt.Errorf("failed to parse: %w", err)
 		}
@@ -739,6 +1325,32 @@ func (r *DefaultRes) Render(name string, bind any, layouts ...string) error {
 
 func (r *DefaultRes) renderExtensions(bind any) {
 	r.c.renderExtensions(bind)
+}
+
+// Body returns the response body buffered so far, or nil for a streamed one,
+// which draining would de-stream; Written tells those apart. The buffer is live,
+// so writing to it writes to the response, and the next write voids it.
+func (r *DefaultRes) Body() []byte {
+	resp := &r.c.fasthttp.Response
+	if resp.IsBodyStream() {
+		return nil
+	}
+	return resp.Body()
+}
+
+// ResetBody discards the response body, keeping the status and headers.
+// Use it before replacing a partially written body — an error page over a
+// half-rendered view, a cached body over a fresh one.
+func (r *DefaultRes) ResetBody() {
+	r.c.fasthttp.Response.ResetBody()
+}
+
+// Written reports whether anything has been written to the response body, so a
+// handler that produced one can be told from a handler that did not. A stream
+// counts without being drained; a status or header alone does not.
+func (r *DefaultRes) Written() bool {
+	resp := &r.c.fasthttp.Response
+	return resp.IsBodyStream() || len(resp.Body()) > 0
 }
 
 // Send sets the HTTP response body without copying it.
@@ -766,7 +1378,34 @@ func (r *DefaultRes) SendEarlyHints(hints []string) error {
 	for _, h := range hints {
 		r.c.fasthttp.Response.Header.Add("Link", h)
 	}
+	// A server MUST NOT send a 1xx response to an HTTP/1.0 (or earlier)
+	// client (RFC 9110 Section 15.2), and fasthttp can only write interim
+	// responses on real HTTP/1.1 connections, so send the 103 exclusively
+	// for HTTP/1.1 requests. The Link headers above still go out on the
+	// final response; only the interim 103 is skipped.
+	if !r.c.fasthttp.Request.Header.IsHTTP11() {
+		return nil
+	}
 	return r.c.fasthttp.EarlyHints()
+}
+
+// sendFileIndexName is the file SendFile serves for a directory.
+const sendFileIndexName = "index.html"
+
+// maxSendFileHandlers bounds the handlers an app keeps, one per distinct SendFile
+// config; each holds a file cache and a goroutine for as long as it is kept.
+const maxSendFileHandlers = 64
+
+// sendFileDrivePath drops the slash fasthttp puts before a Windows drive ("/C:/x"), whose ':' it
+// refuses to open otherwise; fasthttp's own ServeFile does the same.
+func sendFileDrivePath(ctx *fasthttp.RequestCtx) []byte {
+	path := ctx.Path()
+	if len(path) >= 4 && path[0] == '/' && path[2] == ':' && path[3] == '/' {
+		if letter := path[1] | 0x20; letter >= 'a' && letter <= 'z' {
+			return path[1:]
+		}
+	}
+	return path
 }
 
 // SendFile transfers the file from the specified path.
@@ -774,8 +1413,12 @@ func (r *DefaultRes) SendEarlyHints(hints []string) error {
 // The Content-Type response HTTP header field is set based on the file's extension.
 // If the file extension is missing or invalid, the Content-Type is detected from the file's format.
 func (r *DefaultRes) SendFile(file string, config ...SendFile) error {
-	// Save the filename, we will need it in the error message if the file isn't found
-	filename := file
+	// A control byte is no part of a name a client can ask for. One that
+	// reached fasthttp's URI parser failed it silently, which left the root
+	// path and served the root's index.html instead.
+	if utils.IndexControl(utils.UnsafeBytes(file)) >= 0 {
+		return ErrNotFound
+	}
 
 	var cfg SendFile
 	if len(config) > 0 {
@@ -788,17 +1431,21 @@ func (r *DefaultRes) SendFile(file string, config ...SendFile) error {
 
 	var fsHandler fasthttp.RequestHandler
 	var cacheControlValue string
+	// Function values have no safe identity in Go: reflect.Value.Pointer only
+	// identifies their shared code, not captured closure data. Do not retain
+	// handlers for a file system sameFS cannot match to itself, such as a func
+	// or a struct around one, since it would grow the cache on every request.
+	cacheHandler := cfg.FS == nil || sameFS(cfg.FS, cfg.FS)
 
 	app := r.c.app
-	app.sendfilesMutex.RLock()
-	for _, sf := range app.sendfiles {
-		if sf.configEqual(cfg) {
+	if cacheHandler {
+		var sf *sendFileStore
+		sf, cacheHandler = app.cachedSendFile(cfg)
+		if sf != nil {
 			fsHandler = sf.handler
 			cacheControlValue = sf.cacheControlValue
-			break
 		}
 	}
-	app.sendfilesMutex.RUnlock()
 
 	if fsHandler == nil {
 		fasthttpFS := &fasthttp.FS{
@@ -812,30 +1459,45 @@ func (r *DefaultRes) SendFile(file string, config ...SendFile) error {
 			CompressZstd:           cfg.Compress,
 			CompressedFileSuffixes: app.config.CompressedFileSuffixes,
 			CacheDuration:          cfg.CacheDuration,
-			SkipCache:              cfg.CacheDuration < 0,
-			IndexNames:             []string{"index.html"},
+			SkipCache:              cfg.CacheDuration < 0 || !cacheHandler,
+			IndexNames:             []string{sendFileIndexName},
+			KeepHeadersOnError:     true,
 			PathNotFound: func(ctx *fasthttp.RequestCtx) {
 				ctx.Response.SetStatusCode(StatusNotFound)
 			},
 		}
+		if filepath.Separator == '\\' {
+			fasthttpFS.PathRewrite = sendFileDrivePath
+		}
 
+		handler := fasthttpFS.NewRequestHandler()
+		if cfg.ByteRange {
+			handler = byterange.Wrap(handler)
+		}
+		handler = precondition.Wrap(handler, !app.config.DisableHeaderNormalizing)
 		sf := &sendFileStore{
 			config:  cfg,
-			handler: fasthttpFS.NewRequestHandler(),
+			handler: handler,
 		}
 
 		maxAge := cfg.MaxAge
 		if maxAge > 0 {
-			sf.cacheControlValue = "public, max-age=" + strconv.Itoa(maxAge)
+			// No "public": it would let a shared cache keep a file sent with a cookie.
+			sf.cacheControlValue = "max-age=" + utils.FormatInt(int64(maxAge))
 		}
 
 		// set vars
 		fsHandler = sf.handler
 		cacheControlValue = sf.cacheControlValue
 
-		app.sendfilesMutex.Lock()
-		app.sendfiles = append(app.sendfiles, sf)
-		app.sendfilesMutex.Unlock()
+		if cacheHandler {
+			app.sendfilesMutex.Lock()
+			// Concurrent misses may have filled the cache since the search.
+			if len(app.sendfiles) < maxSendFileHandlers {
+				app.sendfiles = append(app.sendfiles, sf)
+			}
+			app.sendfilesMutex.Unlock()
+		}
 	}
 
 	// Keep original path for mutable params
@@ -843,11 +1505,7 @@ func (r *DefaultRes) SendFile(file string, config ...SendFile) error {
 
 	request := &r.c.fasthttp.Request
 
-	// Delete the Accept-Encoding header if compression is disabled
-	if !cfg.Compress {
-		// https://github.com/valyala/fasthttp/blob/7cc6f4c513f9e0d3686142e0a1a5aa2f76b3194a/fs.go#L55
-		request.Header.Del(HeaderAcceptEncoding)
-	}
+	// Keep the request's Accept-Encoding: middleware running after this call still needs it.
 
 	// copy of https://github.com/valyala/fasthttp/blob/7cc6f4c513f9e0d3686142e0a1a5aa2f76b3194a/fs.go#L103-L121 with small adjustments
 	if file == "" || (!filepath.IsAbs(file) && cfg.FS == nil) {
@@ -868,62 +1526,131 @@ func (r *DefaultRes) SendFile(file string, config ...SendFile) error {
 	// the handler will convert back to OS path separator before opening the file
 	file = filepath.ToSlash(file)
 
-	// Restore the original requested URL
+	// Restore the original requested URL and URI
 	originalURL := utils.CopyString(r.c.OriginalURL())
-	defer request.SetRequestURI(originalURL)
+	defer wiretarget.RestoreURI(r.c.fasthttp, originalURL, wiretarget.SaveURI(r.c.fasthttp))
 
-	// Set new URI for fileHandler
-	request.SetRequestURI(file)
-
-	var (
-		sendFileSize    int64
-		hasSendFileSize bool
-	)
-
-	if cfg.ByteRange && len(request.Header.Peek(HeaderRange)) > 0 {
-		sizePath := file
-		if cfg.FS != nil {
-			sizePath = filepath.ToSlash(filename)
-		}
-
-		if size, err := sendFileContentLength(sizePath, cfg); err == nil {
-			sendFileSize = size
-			hasSendFileSize = true
-		}
-	}
+	// The file server reads the request URI's path, which fasthttp percent-decodes
+	// as it is set, so the name goes in escaped and comes out of that decode
+	// exactly as given: "100%25.txt" is the file of that name and not "100%.txt",
+	// "a?b" is not "a" with a query, and a "..%2Fsecret.txt" that a route
+	// parameter carried into filepath.Join stays one segment instead of decoding,
+	// after the join was cleaned, into a step out of the caller's directory. Set
+	// as the request line instead, "public//x://secret.txt" lost "public//x:" to
+	// a scheme and an authority. SetPathBytes copies the escaped name, so a pooled
+	// buffer holds it only for the call.
+	uriBuf := bytebufferpool.Get()
+	uriBuf.B = utils.AppendPathSegmentsEscape(uriBuf.B[:0], file)
+	request.URI().SetPathBytes(uriBuf.B)
+	bytebufferpool.Put(uriBuf)
 
 	// Save status code
 	response := &r.c.fasthttp.Response
 	status := response.StatusCode()
 
-	// Serve file
-	fsHandler(r.c.fasthttp)
+	// Ranges and preconditions apply only to a 2xx (RFC 9110 §13.2.1, §14.2), so a
+	// page sent with an error status goes out whole.
+	if status >= StatusMultipleChoices {
+		fields := [...]string{HeaderRange, HeaderIfRange, HeaderIfModifiedSince}
+		var values [len(fields)][]byte
+		for i, name := range fields {
+			values[i] = utils.CopyBytes(request.Header.Peek(name))
+			request.Header.Del(name)
+		}
+		defer func() {
+			for i, name := range fields {
+				if len(values[i]) > 0 {
+					request.Header.SetBytesV(name, values[i])
+				}
+			}
+		}()
+	}
 
-	// Sets the response Content-Disposition header to attachment if the Download option is true
-	if cfg.Download {
-		r.Attachment()
+	// fasthttp wipes the response for a 304, and with it what was set before the call, which has to say what the
+	// 200 would: without a guard's "private, no-store" there, MaxAge below would write "max-age" in its place. The
+	// header is kept for filestream.NotModified to put back. A 304 needs an If-Modified-Since: the file server, which
+	// sends no ETag, judges the date, and precondition.Wrap judges in its place an If-None-Match beside it against
+	// the ETag set ahead.
+	var ahead *fasthttp.Response
+	if len(request.Header.Peek(HeaderIfModifiedSince)) > 0 {
+		ahead = fasthttp.AcquireResponse()
+		response.Header.CopyTo(&ahead.Header)
+	}
+
+	// Serve file; a caller's fs.FS runs its code while the response is written
+	if cfg.FS == nil {
+		filestream.Serve(r.c.fasthttp, fsHandler)
+	} else {
+		fsHandler(r.c.fasthttp)
 	}
 
 	// Get the status code which is set by fasthttp
 	fsStatus := response.StatusCode()
 
-	// Check for error
-	if status != StatusNotFound && fsStatus == StatusNotFound {
-		return NewError(StatusNotFound, fmt.Sprintf("sendfile: file %s not found", filename))
+	if ahead != nil {
+		if fsStatus == StatusNotModified && filestream.NotModified(response, &ahead.Header) {
+			r.Vary(HeaderAcceptEncoding)
+		}
+		fasthttp.ReleaseResponse(ahead) // not deferred: a third defer costs SendFile its open-coded defers
 	}
 
-	// Set the status code set by the user if it is different from the fasthttp status code and 200
-	if status != fsStatus && status != StatusOK {
+	// fasthttp answers a directory named without a trailing slash with a
+	// redirect to the name with one, the only redirect its file handler
+	// issues. Here that name is a filesystem path, not a route, so the
+	// redirect could only disclose it: the directory is not found. The
+	// Location carries the name escaped, so it is not compared with the
+	// name. A name with the trailing slash serves the directory's index.html.
+	// The error carries no name either, since the default error handler writes
+	// its message to the client.
+	if fsStatus == StatusFound {
+		response.Header.Del(HeaderLocation)
+		response.SetStatusCode(StatusNotFound)
+		if status != StatusNotFound {
+			return ErrNotFound
+		}
+		fsStatus = StatusNotFound
+	}
+
+	// The error carries no name: it is a filesystem path the error handler would send.
+	if status != StatusNotFound && fsStatus == StatusNotFound {
+		return ErrNotFound
+	}
+
+	// A file that goes out compressed to the clients that take it is selected by Accept-Encoding whatever this one
+	// got. The file server says so only on a compressed body: not on the file as stored, and not on a part of it,
+	// which it cuts from the stored file alone, though a 206 has to carry the Vary that the 200 to the same request
+	// would (RFC 9110 §15.3.7). Without it a cache hands the answer to a client that asked for another one (§12.5.5).
+	if cfg.Compress && (fsStatus == StatusOK || fsStatus == StatusPartialContent || fsStatus == StatusNotModified) {
+		r.Vary(HeaderAcceptEncoding)
+	}
+
+	// A status set before SendFile replaces the file server's 200; a 206, 304 or 416 describes the body sent.
+	if status != StatusOK && fsStatus == StatusOK {
 		r.Status(status)
+	}
+	finalStatus := response.StatusCode()
+
+	// Only a served file is an attachment; the header must not leak onto an error such as 416.
+	if cfg.Download && finalStatus >= StatusOK && finalStatus < StatusMultipleChoices {
+		r.Attachment()
+	}
+
+	// A 412 or a 416 the file server answered refuses the If-Match, the If-Unmodified-Since or the Range of this
+	// request, which no cache keys on. Under the freshness set for the file, a shared cache would keep the refusal for
+	// every client that asks for the file: the request handler withholds it if the response still refuses the request
+	// once the handlers returned, also what the handler sets once the call returned, which it does without an error.
+	// A 412 or 416 the handler set before the call, which the file server answered 200, is the handler's own answer and
+	// keeps its fields.
+	if fsStatus == StatusPreconditionFailed || fsStatus == StatusRequestedRangeNotSatisfiable {
+		freshness.Mark(r.c.fasthttp)
 	}
 
 	// Apply cache control header
 	if status != StatusNotFound && status != StatusForbidden {
-		if cfg.ByteRange && hasSendFileSize && response.StatusCode() == StatusRequestedRangeNotSatisfiable && len(response.Header.Peek(HeaderContentRange)) == 0 {
-			response.Header.Set(HeaderContentRange, "bytes */"+strconv.FormatInt(sendFileSize, 10))
-		}
-
-		if cacheControlValue != "" {
+		// An error response such as 416 must not be cached under the file's MaxAge,
+		// and a Cache-Control set before the call, a guard's "private" say, is kept.
+		if cacheControlValue != "" && finalStatus < StatusBadRequest &&
+			!fieldname.Has(&response.Header, HeaderCacheControl) {
 			response.Header.Set(HeaderCacheControl, cacheControlValue)
 		}
 
@@ -933,39 +1660,35 @@ func (r *DefaultRes) SendFile(file string, config ...SendFile) error {
 	return nil
 }
 
-func sendFileContentLength(path string, cfg SendFile) (int64, error) {
-	if cfg.FS != nil {
-		cleanPath := pathpkg.Clean(utils.TrimLeft(path, '/'))
-		if cleanPath == "." {
-			cleanPath = ""
-		}
-		info, err := fs.Stat(cfg.FS, cleanPath)
-		if err != nil {
-			return 0, fmt.Errorf("stat %q: %w", cleanPath, err)
-		}
-		return info.Size(), nil
-	}
+// NoContent replies 204 No Content. SendStatus already discards the body; this
+// drops the Content-Type too, since RFC 9110 Section 6.4.1 gives a 204 no
+// content to describe. SendStatus(204) keeps it, so the two differ.
+func (r *DefaultRes) NoContent() error {
+	r.Del(HeaderContentType)
 
-	info, err := os.Stat(filepath.FromSlash(path))
-	if err != nil {
-		return 0, fmt.Errorf("stat %q: %w", path, err)
-	}
-
-	return info.Size(), nil
+	return r.SendStatus(StatusNoContent)
 }
 
 // SendStatus sets the HTTP status code and if the response body is empty,
 // it sets the correct status message in the body.
 func (r *DefaultRes) SendStatus(status int) error {
-	r.Status(status)
+	// Settle the status first so the checks below use the one that is sent.
+	status = validStatus(status)
+	r.c.fasthttp.Response.SetStatusCode(status)
 
 	if statusDisallowsBody(status) {
-		r.c.fasthttp.Response.ResetBody()
+		resp := &r.c.fasthttp.Response
+		resp.ResetBody()
+		// ResetBody drops the body but keeps a Content-Length the handler
+		// declared. RFC 9110 Section 8.6 forbids that field in a 1xx or 204
+		// response only; Fiber drops it for a 205 and a 304 as well, because the
+		// length of the body just discarded describes nothing that follows.
+		resp.Header.Del(HeaderContentLength)
 		return nil
 	}
 
-	// Only set status body when there is no response body
-	if len(r.c.fasthttp.Response.Body()) == 0 {
+	// Only set status body when there is no response body; Written does not drain a stream
+	if !r.Written() {
 		return r.SendString(utils.StatusMessage(status))
 	}
 
@@ -993,13 +1716,42 @@ func (r *DefaultRes) SendStream(stream io.Reader, size ...int) error {
 
 // SendStreamWriter sets response body stream writer
 func (r *DefaultRes) SendStreamWriter(streamWriter func(*bufio.Writer)) error {
+	filestream.StartWriter(r.c.fasthttp)
 	r.c.fasthttp.Response.SetBodyStreamWriter(fasthttp.StreamWriter(streamWriter))
 
 	return nil
 }
 
 // Set sets the response's HTTP header field to the specified key, value.
+// A field name is a token (RFC 9110 Section 5.1), so a key that is not one, such
+// as an empty key or one that holds a space, a colon or a non-ASCII byte, names
+// no field: the line fasthttp would write under it is malformed. Such a key is
+// logged and not set, as Add and Append leave it.
 func (r *DefaultRes) Set(key, val string) {
+	// Content-Type, which every error response and most handlers set, goes
+	// straight to its dedicated slot. SetCanonical ends up in the same setter,
+	// but only after copying and scanning the value into a scratch buffer that
+	// the setter then copies and scans again, and after dispatching on the
+	// name. fasthttp refuses Content-Type as a trailer name, so the name can
+	// never be routed to the trailer section instead, and the slot ends up
+	// holding the same bytes either way; Test_Res_Set_MatchesHeaderSet checks it.
+	if key == HeaderContentType {
+		r.c.fasthttp.Response.Header.SetContentType(val)
+		return
+	}
+	// A key already in canonical form skips the normalization fasthttp's Set
+	// runs only to arrive at the same bytes, and the second copy of the value
+	// it makes on the way; the line stored is the same in either store mode.
+	// Test_Res_Set_MatchesHeaderSet keeps the two paths storing it alike.
+	if fieldname.IsCanonical(key) {
+		r.setCanonical(key, val)
+		return
+	}
+	// A canonical key is a token, so only the other spellings are left to check.
+	if !fieldname.IsToken(utils.UnsafeBytes(key)) {
+		invalidFieldName(key)
+		return
+	}
 	r.c.fasthttp.Response.Header.Set(key, val)
 }
 
@@ -1009,9 +1761,18 @@ func (r *DefaultRes) setCanonical(key, val string) {
 
 // Status sets the HTTP status for the response.
 // This method is chainable.
+//
+// A status outside 100 to 999 is logged and replaced by 500.
 func (r *DefaultRes) Status(status int) Ctx {
-	r.c.fasthttp.Response.SetStatusCode(status)
+	r.c.fasthttp.Response.SetStatusCode(validStatus(status))
 	return r.c
+}
+
+// StatusCode returns the status code set on the response, the read side of
+// Status, and reports 200 until something sets another. After Next it is the
+// status the chain settled on.
+func (r *DefaultRes) StatusCode() int {
+	return r.c.fasthttp.Response.StatusCode()
 }
 
 func statusDisallowsBody(status int) bool {
@@ -1070,8 +1831,33 @@ func shouldIncludeCharset(mimeType string) bool {
 
 // Vary adds the given header field to the Vary response header.
 // This will append the header, if not already listed; otherwise, leaves it listed in the current location.
+// Field names are compared case-insensitively (RFC 9110 Section 5.1); the first spelling is kept.
+// Per RFC 9110 Section 12.5.5 the wildcard "*" only has meaning as the sole member of the field:
+// once "*" is added (or already present), the header is collapsed to a single "*".
 func (r *DefaultRes) Vary(fields ...string) {
-	r.Append(HeaderVary, fields...)
+	if len(fields) == 0 {
+		return
+	}
+	// Peek without copying: the value is only inspected before any write.
+	// All field lines are combined (RFC 9110 Section 5.2) so a wildcard on a
+	// later line added via Header.Add is still honored.
+	existing, multiLine := peekJoinedResponseHeader(&r.c.fasthttp.Response.Header, HeaderVary)
+	existingStr := utils.UnsafeString(existing)
+	if slices.Contains(fields, "*") || headerlist.Contains(existingStr, "*") {
+		if multiLine || r.storedUnderOtherSpelling(HeaderVary, existing) {
+			r.Del(HeaderVary)
+		}
+		r.setCanonical(HeaderVary, "*")
+		return
+	}
+	updated := headerlist.AppendUniqueFold(existingStr, fields)
+	if updated == "" {
+		return
+	}
+	if multiLine || r.storedUnderOtherSpelling(HeaderVary, existing) {
+		r.Del(HeaderVary)
+	}
+	r.Set(HeaderVary, updated)
 }
 
 // Write appends p into response body.
@@ -1096,6 +1882,8 @@ func (r *DefaultRes) WriteString(s string) (int, error) {
 // This can be useful for silently terminating client connections, such as in DDoS mitigation
 // or when blocking access to sensitive endpoints.
 func (r *DefaultRes) Drop() error {
+	// The untouched response left on the context is never sent: middleware must not take it for the answer.
+	unsent.Mark(r.c.fasthttp)
 	//nolint:wrapcheck // error wrapping is avoided to keep the operation lightweight and focused on connection closure.
 	return r.c.fasthttp.Conn().Close()
 }
@@ -1113,6 +1901,27 @@ func (r *DefaultRes) End() error {
 	conn := ctx.Conn()
 	if conn == nil {
 		return nil
+	}
+
+	// fasthttp marks the answer to HEAD body-less only after the handler returns, and the
+	// connection is closed below, so both are announced here.
+	if r.c.sentHead || ctx.Request.Header.IsHead() {
+		ctx.Response.SkipBody = true
+	}
+	// The request handler leaves a 205 without content, and a refusal without freshness, only after the handler
+	// returns as well.
+	if finishes(ctx.Response.StatusCode()) {
+		finishResponse(ctx)
+	}
+	ctx.Response.SetConnectionClose()
+
+	// fasthttp arms the write deadline of a request only after its handler returns, so the one on
+	// the connection still belongs to the previous response on a keep-alive connection and may have
+	// expired: arm it for this write, with the timeout the server uses (app.Server() may have changed it).
+	if wt := r.c.app.server.WriteTimeout; wt > 0 {
+		if err := conn.SetWriteDeadline(time.Now().Add(wt)); err != nil {
+			return err //nolint:wrapcheck // unnecessary to wrap it
+		}
 	}
 
 	bw := bufio.NewWriter(conn)

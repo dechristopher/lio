@@ -4,10 +4,19 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
+	"mime"
+	"net/http"
 	"os"
+	"path"
+	"path/filepath"
 	"strconv"
+	"strings"
+
+	"github.com/gofiber/utils/v2"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/internal/errorreplay"
 )
 
 const (
@@ -20,6 +29,9 @@ const (
 // New creates a new middleware handler
 func New(config ...Config) fiber.Handler {
 	cfg := configDefault(config...)
+	if cfg.ContentType != "" {
+		validateContentType(cfg.ContentType)
+	}
 
 	// Load iconData if provided
 	var (
@@ -63,6 +75,7 @@ func New(config ...Config) fiber.Handler {
 		iconLenHeader = strconv.Itoa(len(iconData))
 		iconLen = len(iconData)
 	}
+	iconType := contentType(&cfg, iconData)
 
 	// Return new handler
 	return func(c fiber.Ctx) error {
@@ -71,8 +84,8 @@ func New(config ...Config) fiber.Handler {
 			return c.Next()
 		}
 
-		// Only respond to favicon requests
-		if c.Path() != cfg.URL {
+		// Only respond to favicon requests. A refused request's error handler keeps the headers set here.
+		if c.Path() != cfg.URL || errorreplay.Active(c.RequestCtx()) {
 			return c.Next()
 		}
 
@@ -91,7 +104,7 @@ func New(config ...Config) fiber.Handler {
 		// Serve cached favicon
 		if iconLen > 0 {
 			c.Set(fiber.HeaderContentLength, iconLenHeader)
-			c.Set(fiber.HeaderContentType, hType)
+			c.Set(fiber.HeaderContentType, iconType)
 			c.Set(fiber.HeaderCacheControl, cfg.CacheControl)
 			return c.Status(fiber.StatusOK).Send(iconData)
 		}
@@ -100,8 +113,58 @@ func New(config ...Config) fiber.Handler {
 	}
 }
 
+// validateContentType panics unless contentType is a media type: a type and a subtype, with
+// optional parameters. mime.ParseMediaType alone also accepts a lone token such as "svg".
+func validateContentType(contentType string) {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		panic(fmt.Errorf("favicon: invalid ContentType %q: %w", contentType, err))
+	}
+	if !strings.Contains(mediaType, "/") {
+		panic(fmt.Errorf("favicon: invalid ContentType %q: no subtype", contentType))
+	}
+}
+
+// contentType returns the Content-Type the icon is served with: ContentType when set, else
+// the first image type named by File's extension (for an icon read from File), by the bytes
+// of a raster image, or by URL's extension, else image/x-icon. Content sniffing never reports
+// SVG, so an SVG icon is labeled by an extension or by ContentType.
+func contentType(cfg *Config, icon []byte) string {
+	if cfg.ContentType != "" {
+		return cfg.ContentType
+	}
+	if cfg.Data == nil && cfg.File != "" {
+		if mediaType := imageType(filepath.Ext(cfg.File)); mediaType != "" {
+			return mediaType
+		}
+	}
+	if mediaType := http.DetectContentType(icon); strings.HasPrefix(mediaType, "image/") {
+		return mediaType
+	}
+	if mediaType := imageType(path.Ext(cfg.URL)); mediaType != "" {
+		return mediaType
+	}
+	return hType
+}
+
+// imageType returns the media type the extension names when it is an image type, or "".
+// ".svgz" names none: it is gzip-compressed SVG, which would need a Content-Encoding.
+func imageType(ext string) string {
+	if utils.EqualFold(ext, ".svgz") {
+		return ""
+	}
+	if mediaType := utils.GetMIME(ext); strings.HasPrefix(mediaType, "image/") {
+		return mediaType
+	}
+	return ""
+}
+
 func readLimited(reader io.Reader, maxBytes int64) ([]byte, error) {
-	limit := maxBytes + 1
+	// One byte past the limit tells a too-large file apart, without overflowing.
+	limit := maxBytes
+	if limit < math.MaxInt64 {
+		limit++
+	}
 	data, err := io.ReadAll(io.LimitReader(reader, limit))
 	if err != nil {
 		return nil, fmt.Errorf("favicon: read limited: %w", err)

@@ -4,52 +4,69 @@ import (
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/internal/fieldname"
+	"github.com/gofiber/fiber/v3/internal/headerlist"
+	"github.com/gofiber/fiber/v3/internal/headerlookup"
+	"github.com/gofiber/fiber/v3/internal/mediatype"
 	"github.com/gofiber/fiber/v3/middleware/etag"
 	"github.com/gofiber/utils/v2"
 	"github.com/valyala/fasthttp"
 )
-
-func hasToken(header, token string) bool {
-	for part := range strings.SplitSeq(header, ",") {
-		if utils.EqualFold(utils.TrimSpace(part), token) {
-			return true
-		}
-	}
-	return false
-}
 
 func shouldSkip(c fiber.Ctx) bool {
 	if c.Method() == fiber.MethodHead {
 		return true
 	}
 
-	status := c.Response().StatusCode()
+	status := c.Res().StatusCode()
 	if status < 200 ||
 		status == fiber.StatusNoContent ||
 		status == fiber.StatusResetContent ||
 		status == fiber.StatusNotModified ||
 		status == fiber.StatusPartialContent ||
 		c.Get(fiber.HeaderRange) != "" ||
-		hasToken(c.Get(fiber.HeaderCacheControl), "no-transform") ||
-		hasToken(c.GetRespHeader(fiber.HeaderCacheControl), "no-transform") {
+		c.HasHeaderValue(fiber.HeaderCacheControl, "no-transform") {
 		return true
 	}
 
-	// Skip body length check for streaming responses to avoid materializing the stream
-	if !c.Response().IsBodyStream() && len(c.Response().Body()) == 0 {
+	// Written counts a stream without draining it, so a streaming response is
+	// never mistaken for an empty one.
+	if !c.Res().Written() {
 		return true
 	}
 
+	// Ahead of the costlier reads below, and through the getter: a keyed read of
+	// Content-Encoding answers from this same field, after normalizing the name.
+	if len(c.Response().Header.ContentEncoding()) > 0 || hasResponseNoTransform(c) {
+		return true
+	}
+
+	// fasthttp holds a stream's encoder, megabytes for zstd, until the stream
+	// ends, and an event stream ends only once the client is noticed gone.
+	return mediatype.IsEventStream(c.Response().Header.ContentType())
+}
+
+func hasResponseNoTransform(c fiber.Ctx) bool {
+	respHeader := &c.Response().Header
+	// Lines, not a First gate: an empty first line in a fresh slot peeks as nil and hid the rest.
+	for _, line := range fieldname.Lines(respHeader, fiber.HeaderCacheControl, headerlookup.Canonical(c)) {
+		for member := range headerlist.AllQuotedPairs(utils.UnsafeString(line)) {
+			if utils.EqualFold(member, "no-transform") {
+				return true
+			}
+		}
+	}
 	return false
 }
 
 func appendVaryAcceptEncoding(c fiber.Ctx) {
-	vary := c.GetRespHeader(fiber.HeaderVary)
+	// Several Vary lines are one list (RFC 9110 §5.3), and c.Set keeps only one line.
+	vary := utils.UnsafeString(headerlist.Join(c.Response().Header.PeekAll(fiber.HeaderVary)))
 	if vary == "" {
 		c.Set(fiber.HeaderVary, fiber.HeaderAcceptEncoding)
 		return
 	}
-	if hasToken(vary, "*") || hasToken(vary, fiber.HeaderAcceptEncoding) {
+	if headerlist.ContainsFold(vary, "*") || headerlist.ContainsFold(vary, fiber.HeaderAcceptEncoding) {
 		return
 	}
 	c.Set(fiber.HeaderVary, vary+", "+fiber.HeaderAcceptEncoding)
@@ -113,21 +130,115 @@ func New(config ...Config) fiber.Handler {
 			return nil
 		}
 
-		if c.GetRespHeader(fiber.HeaderContentEncoding) != "" {
+		// Negotiate with weights, wildcards and lists honored (RFC 9110 §12.5.3).
+		// A request may carry several Accept-Encoding field lines; RFC 9110 §5.3
+		// treats them as one comma-separated list, which AcceptEncoding joins.
+		encoding := negotiateEncoding(c.AcceptEncoding())
+		if encoding == "" {
 			appendVaryAcceptEncoding(c)
 			return nil
 		}
 
-		compressor(c.RequestCtx())
+		compressWith(c, compressor, encoding)
 
 		if tag := c.GetRespHeader(fiber.HeaderETag); tag != "" && !strings.HasPrefix(tag, "W/") {
 			if c.GetRespHeader(fiber.HeaderContentEncoding) != "" {
-				c.Set(fiber.HeaderETag, string(etag.Generate(c.Response().Body())))
+				if c.Response().IsBodyStream() {
+					// The encoded bytes are not in memory to hash; a weak validator still names the representation.
+					c.Set(fiber.HeaderETag, "W/"+tag)
+				} else {
+					c.Set(fiber.HeaderETag, string(etag.Generate(c.Response().Body())))
+				}
 			}
 		}
 
 		appendVaryAcceptEncoding(c)
 
 		return nil
+	}
+}
+
+// supportedEncodings lists the content codings the middleware can produce, in preference order.
+var supportedEncodings = [...]string{"br", "zstd", "gzip", "deflate"}
+
+// negotiateEncoding picks the supported coding the client weighs highest in
+// Accept-Encoding (RFC 9110 §12.5.3); "" when none is acceptable or the header is absent.
+func negotiateEncoding(accept string) string {
+	best := ""
+	bestQuality := 0.0
+	for _, offer := range supportedEncodings {
+		if quality := encodingQuality(accept, offer); quality > bestQuality {
+			best, bestQuality = offer, quality
+		}
+	}
+	return best
+}
+
+// encodingQuality returns the weight Accept-Encoding gives a coding: its own entry, else the wildcard's, else 0.
+func encodingQuality(accept, offer string) float64 {
+	wildcard := 0.0
+	for element := range headerlist.All(accept) {
+		token, params := element, ""
+		if i := strings.IndexByte(element, ';'); i >= 0 {
+			// VisitHeaderParams expects the parameters with their leading ';'.
+			token, params = element[:i], element[i:]
+		}
+		token = utils.TrimSpace(token)
+		if token != "*" && !utils.EqualFold(token, offer) {
+			continue
+		}
+		// An element carries other parameters than the weight, and an absent or
+		// malformed q leaves the default weight of 1 (RFC 9110 §12.4.2).
+		quality := 1.0
+		if params != "" {
+			fasthttp.VisitHeaderParams(utils.UnsafeBytes(params), func(key, value []byte) bool {
+				if len(key) == 1 && (key[0] == 'q' || key[0] == 'Q') {
+					if parsed, err := fasthttp.ParseUfloat(value); err == nil {
+						quality = parsed
+					}
+					return false
+				}
+				return true
+			})
+		}
+		if token == "*" {
+			wildcard = quality
+			continue
+		}
+		return quality
+	}
+	return wildcard
+}
+
+// compressWith runs fasthttp's compressor for the negotiated encoding, handing
+// it the bare token, and restores the client's Accept-Encoding and the
+// handler's Vary afterwards.
+func compressWith(c fiber.Ctx, compressor fasthttp.RequestHandler, encoding string) {
+	header := &c.Request().Header
+	lines := header.PeekAll(fiber.HeaderAcceptEncoding)
+	saved := make([][]byte, len(lines))
+	for i, line := range lines {
+		saved[i] = utils.CopyBytes(line)
+	}
+	// The compressor merges Accept-Encoding into the first Vary line byte for
+	// byte; the handler's lines go back as one list.
+	respHeader := &c.Response().Header
+	vary := string(headerlist.Join(respHeader.PeekAll(fiber.HeaderVary)))
+
+	header.Set(fiber.HeaderAcceptEncoding, encoding)
+	compressor(c.RequestCtx())
+
+	if len(saved) == 0 {
+		// A spelling PeekAll misses (normalizing off): drop the line added above.
+		header.Del(fiber.HeaderAcceptEncoding)
+	} else {
+		// Set keeps the first line in place, where Del would swap the last header into it.
+		header.SetBytesV(fiber.HeaderAcceptEncoding, saved[0])
+		for _, line := range saved[1:] {
+			header.AddBytesV(fiber.HeaderAcceptEncoding, line)
+		}
+	}
+	if vary != "" {
+		respHeader.Set(fiber.HeaderVary, vary)
 	}
 }

@@ -1,0 +1,500 @@
+// Adapted from the coregex project, https://github.com/coregx/coregex
+// (package simd), Copyright (c) 2025 Andrey Kolkov and contributors,
+// MIT License. See the LICENSE file in this directory for the full text.
+// Modified: VEX-encoded register moves to avoid AVX-SSE transition penalties,
+// 4x unrolled 128-byte block loops, and overlapping vector rescans of the final
+// window instead of scalar tails.
+
+//go:build amd64
+
+#include "textflag.h"
+#include "block_align_amd64.h"
+
+// The kernels below share one loop skeleton:
+//
+//   1. A 128-byte block loop compares four vectors, ORs their masks and tests
+//      them all with a single VPMOVMSKB. The masks stay live, so that the rare
+//      hit path can extract them in address order to find the first match.
+//   2. A 32-byte loop takes the remainder.
+//   3. One overlapping window at the buffer end takes the last 1-31 bytes.
+//      Bytes before the current base are known not to match, so its first set
+//      lane is still the first match.
+//
+// The scalar tail loops only serve direct calls with less than one vector,
+// which the Go dispatch never makes.
+
+// func memchr2AVX2(haystack []byte, needle1, needle2 byte) int
+TEXT ·memchr2AVX2(SB), NOSPLIT, $0-40
+	// Load parameters
+	MOVQ    haystack_base+0(FP), SI
+	MOVQ    haystack_len+8(FP), DX
+	MOVBQZX needle1+24(FP), AX
+	MOVBQZX needle2+25(FP), BX
+
+	// Empty check
+	TESTQ   DX, DX
+	JZ      not_found2
+
+	// Broadcast both needles
+	VMOVD   AX, X0
+	VPBROADCASTB X0, Y0                  // Y0 = [needle1 × 32]
+	VMOVD   BX, X1
+	VPBROADCASTB X1, Y1                  // Y1 = [needle2 × 32]
+
+	// Save start pointer and compute the end
+	MOVQ    SI, DI
+	LEAQ    (SI)(DX*1), R8
+
+	CMPQ    DX, $32
+	JB      tail_loop2                   // sub-32 direct call: scalar
+
+	LEAQ    -32(R8), R12                 // last valid 32-byte window base
+	LEAQ    -128(R8), R11                // last valid 128-byte block base
+	CMPQ    SI, R11
+	JA      loop32_2_entry
+
+	BLOCKALIGN
+loop128_2:
+	VMOVDQU (SI), Y2
+	VMOVDQU 32(SI), Y3
+	VMOVDQU 64(SI), Y4
+	VMOVDQU 96(SI), Y5
+
+	VPCMPEQB Y0, Y2, Y6
+	VPCMPEQB Y1, Y2, Y7
+	VPOR    Y6, Y7, Y2                   // Y2 = matches in bytes 0-31
+	VPCMPEQB Y0, Y3, Y6
+	VPCMPEQB Y1, Y3, Y7
+	VPOR    Y6, Y7, Y3                   // Y3 = matches in bytes 32-63
+	VPCMPEQB Y0, Y4, Y6
+	VPCMPEQB Y1, Y4, Y7
+	VPOR    Y6, Y7, Y4                   // Y4 = matches in bytes 64-95
+	VPCMPEQB Y0, Y5, Y6
+	VPCMPEQB Y1, Y5, Y7
+	VPOR    Y6, Y7, Y5                   // Y5 = matches in bytes 96-127
+
+	VPOR    Y2, Y3, Y6
+	VPOR    Y4, Y5, Y7
+	VPOR    Y6, Y7, Y6                   // Y6 = matches anywhere in the block
+	VPMOVMSKB Y6, CX
+	TESTL   CX, CX
+	JNZ     found_in_block2
+
+	ADDQ    $128, SI
+	CMPQ    SI, R11
+	JBE     loop128_2
+
+loop32_2_entry:
+	CMPQ    SI, R12
+	JA      last32_2
+
+loop32_2:
+	VMOVDQU (SI), Y2
+	VPCMPEQB Y0, Y2, Y3
+	VPCMPEQB Y1, Y2, Y4
+	VPOR    Y3, Y4, Y3
+	VPMOVMSKB Y3, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector2
+
+	ADDQ    $32, SI
+	CMPQ    SI, R12
+	JBE     loop32_2
+
+last32_2:
+	// Fewer than 32 bytes remain past SI; rescan the final window.
+	CMPQ    SI, R8
+	JAE     not_found2
+	MOVQ    R12, SI
+	VMOVDQU (SI), Y2
+	VPCMPEQB Y0, Y2, Y3
+	VPCMPEQB Y1, Y2, Y4
+	VPOR    Y3, Y4, Y3
+	VPMOVMSKB Y3, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector2
+	JMP     not_found2
+
+tail_loop2:
+	MOVBLZX (SI), CX
+	CMPB    CL, AL                       // Compare with needle1
+	JE      found_scalar2
+	CMPB    CL, BL                       // Compare with needle2
+	JE      found_scalar2
+
+	INCQ    SI
+	CMPQ    SI, R8
+	JB      tail_loop2
+
+not_found2:
+	MOVQ    $-1, AX
+	MOVQ    AX, ret+32(FP)
+	VZEROUPPER
+	RET
+
+found_in_block2:
+	// Locate the first hit by re-extracting the per-vector masks in
+	// address order; only one of the four can hold the lowest match.
+	VPMOVMSKB Y2, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector2
+	ADDQ    $32, SI
+	VPMOVMSKB Y3, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector2
+	ADDQ    $32, SI
+	VPMOVMSKB Y4, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector2
+	ADDQ    $32, SI
+	VPMOVMSKB Y5, CX
+
+found_in_vector2:
+	BSFL    CX, CX
+	SUBQ    DI, SI
+	ADDQ    SI, CX
+	MOVQ    CX, ret+32(FP)
+	VZEROUPPER
+	RET
+
+found_scalar2:
+	SUBQ    DI, SI
+	MOVQ    SI, ret+32(FP)
+	VZEROUPPER
+	RET
+
+// func memchr3AVX2(haystack []byte, needle1, needle2, needle3 byte) int
+//
+// memchr2AVX2 with a third needle.
+TEXT ·memchr3AVX2(SB), NOSPLIT, $0-40
+	// Load parameters
+	MOVQ    haystack_base+0(FP), SI
+	MOVQ    haystack_len+8(FP), DX
+	MOVBQZX needle1+24(FP), AX
+	MOVBQZX needle2+25(FP), BX
+	MOVBQZX needle3+26(FP), R10
+
+	// Empty check
+	TESTQ   DX, DX
+	JZ      not_found3
+
+	// Broadcast all three needles
+	VMOVD   AX, X0
+	VPBROADCASTB X0, Y0                  // Y0 = [needle1 × 32]
+	VMOVD   BX, X1
+	VPBROADCASTB X1, Y1                  // Y1 = [needle2 × 32]
+	VMOVD   R10, X2
+	VPBROADCASTB X2, Y2                  // Y2 = [needle3 × 32]
+
+	// Save start pointer and compute the end
+	MOVQ    SI, DI
+	LEAQ    (SI)(DX*1), R8
+
+	CMPQ    DX, $32
+	JB      tail_loop3                   // sub-32 direct call: scalar
+
+	LEAQ    -32(R8), R12                 // last valid 32-byte window base
+	LEAQ    -128(R8), R11                // last valid 128-byte block base
+	CMPQ    SI, R11
+	JA      loop32_3_entry
+
+	BLOCKALIGN
+loop128_3:
+	VMOVDQU (SI), Y3
+	VMOVDQU 32(SI), Y4
+	VMOVDQU 64(SI), Y5
+	VMOVDQU 96(SI), Y6
+
+	VPCMPEQB Y0, Y3, Y7
+	VPCMPEQB Y1, Y3, Y8
+	VPCMPEQB Y2, Y3, Y9
+	VPOR    Y7, Y8, Y7
+	VPOR    Y7, Y9, Y3                   // Y3 = matches in bytes 0-31
+	VPCMPEQB Y0, Y4, Y7
+	VPCMPEQB Y1, Y4, Y8
+	VPCMPEQB Y2, Y4, Y9
+	VPOR    Y7, Y8, Y7
+	VPOR    Y7, Y9, Y4                   // Y4 = matches in bytes 32-63
+	VPCMPEQB Y0, Y5, Y7
+	VPCMPEQB Y1, Y5, Y8
+	VPCMPEQB Y2, Y5, Y9
+	VPOR    Y7, Y8, Y7
+	VPOR    Y7, Y9, Y5                   // Y5 = matches in bytes 64-95
+	VPCMPEQB Y0, Y6, Y7
+	VPCMPEQB Y1, Y6, Y8
+	VPCMPEQB Y2, Y6, Y9
+	VPOR    Y7, Y8, Y7
+	VPOR    Y7, Y9, Y6                   // Y6 = matches in bytes 96-127
+
+	VPOR    Y3, Y4, Y7
+	VPOR    Y5, Y6, Y8
+	VPOR    Y7, Y8, Y7                   // Y7 = matches anywhere in the block
+	VPMOVMSKB Y7, CX
+	TESTL   CX, CX
+	JNZ     found_in_block3
+
+	ADDQ    $128, SI
+	CMPQ    SI, R11
+	JBE     loop128_3
+
+loop32_3_entry:
+	CMPQ    SI, R12
+	JA      last32_3
+
+loop32_3:
+	VMOVDQU (SI), Y3
+	VPCMPEQB Y0, Y3, Y4
+	VPCMPEQB Y1, Y3, Y5
+	VPCMPEQB Y2, Y3, Y6
+	VPOR    Y4, Y5, Y4
+	VPOR    Y4, Y6, Y4
+	VPMOVMSKB Y4, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector3
+
+	ADDQ    $32, SI
+	CMPQ    SI, R12
+	JBE     loop32_3
+
+last32_3:
+	CMPQ    SI, R8
+	JAE     not_found3
+	MOVQ    R12, SI
+	VMOVDQU (SI), Y3
+	VPCMPEQB Y0, Y3, Y4
+	VPCMPEQB Y1, Y3, Y5
+	VPCMPEQB Y2, Y3, Y6
+	VPOR    Y4, Y5, Y4
+	VPOR    Y4, Y6, Y4
+	VPMOVMSKB Y4, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector3
+	JMP     not_found3
+
+tail_loop3:
+	MOVBLZX (SI), CX
+	CMPB    CL, AL                       // Compare with needle1
+	JE      found_scalar3
+	CMPB    CL, BL                       // Compare with needle2
+	JE      found_scalar3
+	CMPB    CL, R10B                     // Compare with needle3
+	JE      found_scalar3
+
+	INCQ    SI
+	CMPQ    SI, R8
+	JB      tail_loop3
+
+not_found3:
+	MOVQ    $-1, AX
+	MOVQ    AX, ret+32(FP)
+	VZEROUPPER
+	RET
+
+found_in_block3:
+	VPMOVMSKB Y3, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector3
+	ADDQ    $32, SI
+	VPMOVMSKB Y4, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector3
+	ADDQ    $32, SI
+	VPMOVMSKB Y5, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector3
+	ADDQ    $32, SI
+	VPMOVMSKB Y6, CX
+
+found_in_vector3:
+	BSFL    CX, CX
+	SUBQ    DI, SI
+	ADDQ    SI, CX
+	MOVQ    CX, ret+32(FP)
+	VZEROUPPER
+	RET
+
+found_scalar3:
+	SUBQ    DI, SI
+	MOVQ    SI, ret+32(FP)
+	VZEROUPPER
+	RET
+
+// func memchrPairAVX2(haystack []byte, byte1, byte2 byte, offset int) int
+//
+// Finds the first position i with byte1 at i and byte2 at i+offset. Each step loads
+// 32 bytes at p and at p+offset, compares them with byte1 and byte2, and ANDs the
+// two masks. The final window is a vector pair whose second load ends at the buffer
+// end. The scalar loop only serves direct calls with fewer than offset+32 bytes.
+TEXT ·memchrPairAVX2(SB), NOSPLIT, $0-48
+	// Load parameters
+	MOVQ    haystack_base+0(FP), SI      // SI = haystack pointer
+	MOVQ    haystack_len+8(FP), DX       // DX = haystack length
+	MOVBQZX byte1+24(FP), AX             // AX = byte1
+	MOVBQZX byte2+25(FP), BX             // BX = byte2
+	MOVQ    offset+32(FP), R10           // R10 = offset
+
+	// Empty check and bounds check
+	TESTQ   DX, DX
+	JZ      not_found_pair
+	CMPQ    R10, DX                      // offset >= length?
+	JAE     not_found_pair
+
+	// Broadcast both bytes
+	VMOVD   AX, X0
+	VPBROADCASTB X0, Y0                  // Y0 = [byte1 × 32]
+	VMOVD   BX, X1
+	VPBROADCASTB X1, Y1                  // Y1 = [byte2 × 32]
+
+	// Save start pointer
+	MOVQ    SI, DI                       // DI = haystack start
+
+	// The last valid position is length - offset - 32, so that the byte2 load
+	// ends inside the buffer.
+	MOVQ    DX, R12                      // R12 = length
+	SUBQ    R10, R12                     // R12 = length - offset
+	SUBQ    $32, R12                     // R12 = length - offset - 32 (last valid p)
+	JL      scalar_entry_pair            // sub-(offset+32) direct call: scalar
+	ADDQ    SI, R12                      // R12 = absolute last valid base
+
+	LEAQ    -96(R12), R11                // last valid 128-position block base
+	CMPQ    SI, R11
+	JA      loop32_pair_entry
+
+	BLOCKALIGN
+loop128_pair:
+	// byte1 side: four consecutive 32-byte chunks
+	VMOVDQU (SI), Y2
+	VMOVDQU 32(SI), Y3
+	VMOVDQU 64(SI), Y4
+	VMOVDQU 96(SI), Y5
+	VPCMPEQB Y0, Y2, Y2
+	VPCMPEQB Y0, Y3, Y3
+	VPCMPEQB Y0, Y4, Y4
+	VPCMPEQB Y0, Y5, Y5
+
+	// byte2 side: the same chunks shifted by offset
+	VMOVDQU (SI)(R10*1), Y6
+	VMOVDQU 32(SI)(R10*1), Y7
+	VMOVDQU 64(SI)(R10*1), Y8
+	VMOVDQU 96(SI)(R10*1), Y9
+	VPCMPEQB Y1, Y6, Y6
+	VPCMPEQB Y1, Y7, Y7
+	VPCMPEQB Y1, Y8, Y8
+	VPCMPEQB Y1, Y9, Y9
+
+	VPAND   Y2, Y6, Y2                   // Y2 = pairs in positions 0-31
+	VPAND   Y3, Y7, Y3                   // Y3 = pairs in positions 32-63
+	VPAND   Y4, Y8, Y4                   // Y4 = pairs in positions 64-95
+	VPAND   Y5, Y9, Y5                   // Y5 = pairs in positions 96-127
+
+	VPOR    Y2, Y3, Y6
+	VPOR    Y4, Y5, Y7
+	VPOR    Y6, Y7, Y6
+	VPMOVMSKB Y6, CX
+	TESTL   CX, CX
+	JNZ     found_in_block_pair
+
+	ADDQ    $128, SI
+	CMPQ    SI, R11
+	JBE     loop128_pair
+
+loop32_pair_entry:
+	CMPQ    SI, R12
+	JA      vector_tail_pair
+
+loop32_pair:
+	// Load 32 bytes at position p (for byte1) and at p+offset (for byte2)
+	VMOVDQU (SI), Y2                     // Y2 = haystack[p:p+32]
+	VMOVDQU (SI)(R10*1), Y3              // Y3 = haystack[p+offset:p+offset+32]
+	VPCMPEQB Y0, Y2, Y4                  // Y4 = positions where haystack[p+k] == byte1
+	VPCMPEQB Y1, Y3, Y5                  // Y5 = positions where haystack[p+offset+k] == byte2
+
+	// AND the results: bit k is set only if:
+	// - haystack[p+k] == byte1
+	// - haystack[p+offset+k] == byte2
+	VPAND   Y4, Y5, Y4                   // Y4 = combined mask
+	VPMOVMSKB Y4, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector_pair
+
+	ADDQ    $32, SI
+	CMPQ    SI, R12
+	JBE     loop32_pair
+
+vector_tail_pair:
+	// Fewer than 32 pair positions remain past SI. If any do, rescan the final
+	// window at R12, whose second load ends exactly at the buffer end.
+	LEAQ    (DI)(DX*1), R9               // R9 = buffer end
+	SUBQ    R10, R9                      // R9 = end of valid pair positions
+	CMPQ    SI, R9
+	JAE     not_found_pair
+	MOVQ    R12, SI                      // SI = base of the final window
+	VMOVDQU (SI), Y2
+	VMOVDQU (SI)(R10*1), Y3
+	VPCMPEQB Y0, Y2, Y4
+	VPCMPEQB Y1, Y3, Y5
+	VPAND   Y4, Y5, Y4
+	VPMOVMSKB Y4, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector_pair
+	JMP     not_found_pair
+
+scalar_entry_pair:
+	// Scalar path for direct calls with fewer than offset+32 bytes.
+	LEAQ    (DI)(DX*1), R8               // R8 = end pointer
+
+tail_loop_pair:
+	// Check if SI + offset < end
+	LEAQ    (SI)(R10*1), R9              // R9 = SI + offset
+	CMPQ    R9, R8
+	JAE     not_found_pair               // If SI + offset >= end, we're done
+
+	// Load and compare both bytes
+	MOVBLZX (SI), CX                     // CX = haystack[SI]
+	CMPB    CL, AL                       // Compare with byte1
+	JNE     tail_next_pair               // Not byte1, skip
+
+	// byte1 matches, check byte2
+	MOVBLZX (SI)(R10*1), CX              // CX = haystack[SI + offset]
+	CMPB    CL, BL                       // Compare with byte2
+	JE      found_scalar_pair            // Both match
+
+tail_next_pair:
+	INCQ    SI
+	JMP     tail_loop_pair
+
+not_found_pair:
+	MOVQ    $-1, AX
+	MOVQ    AX, ret+40(FP)
+	VZEROUPPER
+	RET
+
+found_in_block_pair:
+	VPMOVMSKB Y2, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector_pair
+	ADDQ    $32, SI
+	VPMOVMSKB Y3, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector_pair
+	ADDQ    $32, SI
+	VPMOVMSKB Y4, CX
+	TESTL   CX, CX
+	JNZ     found_in_vector_pair
+	ADDQ    $32, SI
+	VPMOVMSKB Y5, CX
+
+found_in_vector_pair:
+	// Match found in the vector. CX contains the mask.
+	BSFL    CX, CX                       // CX = index of first set bit (0-31)
+	SUBQ    DI, SI                       // SI = offset from start to current chunk
+	ADDQ    SI, CX                       // CX = absolute index
+	MOVQ    CX, ret+40(FP)
+	VZEROUPPER
+	RET
+
+found_scalar_pair:
+	SUBQ    DI, SI
+	MOVQ    SI, ret+40(FP)
+	VZEROUPPER
+	RET

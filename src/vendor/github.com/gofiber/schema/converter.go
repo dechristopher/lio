@@ -7,11 +7,40 @@ package schema
 import (
 	"reflect"
 	"strconv"
+	"unsafe"
 
 	utils "github.com/gofiber/utils/v2"
 )
 
+// Converter converts a source value to a custom type. It returns an invalid
+// (zero) reflect.Value for a value that does not convert. The resulting
+// ConversionError then has no Err, as a Converter has no way to say why. Use
+// ConverterE to report the reason.
 type Converter func(string) reflect.Value
+
+// ConverterE is a Converter that reports why a value does not convert. A
+// non-nil error fails the conversion, whatever value is returned with it. The
+// ConversionError keeps the error as its Err and ends its message in the
+// error's text, as for an encoding.TextUnmarshaler that fails. An invalid
+// reflect.Value with a nil error fails as a Converter's does.
+type ConverterE func(string) (reflect.Value, error)
+
+// valueConverter is a converter of either kind, with exactly one field set.
+// Plain converters are called directly, as wrapping them in a ConverterE would
+// add an indirect call to every conversion.
+type valueConverter struct {
+	plain   Converter
+	withErr ConverterE
+}
+
+// convert runs the converter. The conversion failed if the error is non-nil or
+// the value is invalid, so callers check both.
+func (vc valueConverter) convert(s string) (reflect.Value, error) {
+	if vc.withErr != nil {
+		return vc.withErr(s)
+	}
+	return vc.plain(s), nil
+}
 
 var (
 	invalidValue = reflect.Value{}
@@ -31,7 +60,7 @@ var (
 	uint64Type   = reflect.Uint64
 )
 
-// builtinConverters is the single source of truth for type converters.
+// builtinConverters holds the converter of each builtin kind.
 var builtinConverters = map[reflect.Kind]Converter{
 	boolType:    convertBool,
 	float32Type: convertFloat32,
@@ -169,10 +198,108 @@ func convertUint64(value string) reflect.Value {
 	return invalidValue
 }
 
+// parseNative* adapt the builtin parsers to the (T, bool) shape used by the
+// native slice decode path, mirroring setBuiltinKind's per-kind behavior.
+
+func parseNativeString(s string) (string, bool) { return s, true }
+
+func parseNativeFloat32(s string) (float32, bool) {
+	f, err := utils.ParseFloat32(s)
+	return f, err == nil
+}
+
+func parseNativeFloat64(s string) (float64, bool) {
+	f, err := utils.ParseFloat64(s)
+	return f, err == nil
+}
+
+func parseNativeBool(s string) (bool, bool) {
+	if s == "on" {
+		return true, true
+	}
+	b, err := strconv.ParseBool(s)
+	return b, err == nil
+}
+
+// integer is any of the integer types that have a builtin converter.
+type integer interface {
+	int | int8 | int16 | int32 | int64 | uint | uint8 | uint16 | uint32 | uint64
+}
+
+// parseInteger is what they are for the integer kinds.
+func parseInteger[T integer](s string) (T, bool) {
+	if T(0)-1 > 0 {
+		n, err := utils.ParseUint(s)
+		return T(n), err == nil && uint64(T(n)) == n
+	}
+	n, err := utils.ParseInt(s)
+	return T(n), err == nil && int64(T(n)) == n
+}
+
+// setScalar parses val and stores it at p, a settable field of the builtin kind
+// k. The field's type may be a named one, which has the layout of its kind's
+// own. It does what setBuiltinKind does through a reflect.Value. It reports
+// whether val parsed, and stores nothing if it did not.
+func setScalar(p unsafe.Pointer, k reflect.Kind, val string) bool {
+	switch k {
+	case reflect.String:
+		*(*string)(p) = val
+		return true
+	case reflect.Bool:
+		b, ok := parseNativeBool(val)
+		return put(p, b, ok)
+	case reflect.Int:
+		n, err := utils.ParseNativeInt(val)
+		return put(p, n, err == nil)
+	case reflect.Int8:
+		n, err := utils.ParseInt8(val)
+		return put(p, n, err == nil)
+	case reflect.Int16:
+		n, err := utils.ParseInt16(val)
+		return put(p, n, err == nil)
+	case reflect.Int32:
+		n, err := utils.ParseInt32(val)
+		return put(p, n, err == nil)
+	case reflect.Int64:
+		n, err := utils.ParseInt(val)
+		return put(p, n, err == nil)
+	case reflect.Uint:
+		n, err := utils.ParseNativeUint(val)
+		return put(p, n, err == nil)
+	case reflect.Uint8:
+		n, err := utils.ParseUint8(val)
+		return put(p, n, err == nil)
+	case reflect.Uint16:
+		n, err := utils.ParseUint16(val)
+		return put(p, n, err == nil)
+	case reflect.Uint32:
+		n, err := utils.ParseUint32(val)
+		return put(p, n, err == nil)
+	case reflect.Uint64:
+		n, err := utils.ParseUint(val)
+		return put(p, n, err == nil)
+	case reflect.Float32:
+		f, err := utils.ParseFloat32(val)
+		return put(p, f, err == nil)
+	case reflect.Float64:
+		f, err := utils.ParseFloat64(val)
+		return put(p, f, err == nil)
+	}
+	return false
+}
+
+// put stores v at p if ok, and returns ok.
+func put[T any](p unsafe.Pointer, v T, ok bool) bool {
+	if ok {
+		*(*T)(p) = v
+	}
+	return ok
+}
+
 // setBuiltinKind parses val and assigns it directly into v for builtin
 // convertible kinds, avoiding the reflect.Value boxing of the Converter API.
-// handled reports whether the kind is builtin-convertible; ok reports whether
-// val parsed successfully. v is only modified on success.
+// handled reports whether the kind is builtin-convertible, and ok whether val
+// parsed. v is only modified on success.
 func setBuiltinKind(v reflect.Value, k reflect.Kind, val string) (handled, ok bool) {
 	switch k {
 	case boolType:
